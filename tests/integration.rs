@@ -548,6 +548,36 @@ fn impact_action_change_lists_entry_point() {
 }
 
 #[test]
+fn impact_root_action_manifest_lists_entry_point() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wf_dir = tmp.path().join(".github/workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(
+        tmp.path().join("action.yml"),
+        "name: root action\nruns:\n  using: composite\n  steps:\n    - run: echo root\n      shell: bash\n",
+    )
+    .unwrap();
+    std::fs::write(
+        wf_dir.join("ci.yaml"),
+        "name: CI\non: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./\n",
+    )
+    .unwrap();
+    for input in ["action.yml", "./action.yml"] {
+        let assert = run(tmp.path(), &["--no-cache", "impact", input]).success();
+        let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+        let stderr = String::from_utf8(assert.get_output().stderr.clone()).unwrap();
+        assert!(
+            stdout.contains(".github/workflows/ci.yaml"),
+            "{input}: expected ci.yaml in: {stdout}"
+        );
+        assert!(
+            !stderr.contains("not mapped"),
+            "{input}: unexpected warning: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn impact_markdown_renders_workflow_table() {
     let tmp = fresh_simple_fixture();
     let assert = run(

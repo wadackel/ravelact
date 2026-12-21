@@ -42,11 +42,14 @@ pub fn classify_input(ir: &Ir, path: &str) -> InputClassification {
 
     let basename = normalized.rsplit('/').next().unwrap_or("");
     if basename == "action.yml" || basename == "action.yaml" {
-        if let Some(parent) = normalized.strip_suffix(&format!("/{basename}")) {
-            let id = ActionId(parent.to_string());
-            if ir.actions.iter().any(|c| c.id == id) {
-                return InputClassification::Action(id);
-            }
+        // A manifest with no directory part belongs to the repository-root
+        // action, whose id is ".".
+        let parent = normalized
+            .strip_suffix(&format!("/{basename}"))
+            .unwrap_or(".");
+        let id = ActionId(parent.to_string());
+        if ir.actions.iter().any(|c| c.id == id) {
+            return InputClassification::Action(id);
         }
     }
 
@@ -355,6 +358,23 @@ mod tests {
 
     fn workflow_call_trigger() -> TriggerSpec {
         TriggerSpec::bare(EventKind::WorkflowCall)
+    }
+
+    #[test]
+    fn classify_maps_root_action_manifest_to_root_action() {
+        let ir = ir_with(vec![], vec![composite(".", vec![])]);
+        for input in ["action.yml", "./action.yml", "action.yaml", "."] {
+            assert_eq!(
+                classify_input(&ir, input),
+                InputClassification::Action(ActionId(".".into())),
+                "{input}"
+            );
+        }
+        // Only the manifest, not arbitrary root files, maps to the root action.
+        assert_eq!(
+            classify_input(&ir, "README.md"),
+            InputClassification::Unknown("README.md".into())
+        );
     }
 
     #[test]
