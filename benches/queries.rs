@@ -26,6 +26,7 @@ fn empty_step(index: usize, uses: Option<UsesRef>) -> Step {
             file: PathBuf::new(),
             line: None,
         },
+        expressions: Vec::new(),
         annotations: Vec::new(),
     }
 }
@@ -45,6 +46,7 @@ fn workflow(id: &str, triggers: Vec<TriggerSpec>, jobs: Vec<Job>) -> Workflow {
         defaults: None,
         env: Default::default(),
         concurrency: None,
+        expressions: Vec::new(),
         annotations: Vec::new(),
         jobs_end_line: None,
     }
@@ -72,6 +74,7 @@ fn job(workflow_id: &str, id: &str, steps: Vec<Step>, calls: Option<CallsWorkflo
         concurrency: None,
         container: None,
         services: Default::default(),
+        expressions: Vec::new(),
         annotations: Vec::new(),
     }
 }

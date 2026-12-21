@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::helpers::{
-    as_bool, as_str, get_field, parse_concurrency, parse_defaults, parse_permissions,
-    parse_string_map, stringify_value,
+    as_bool, as_str, collect_expressions, get_field, parse_concurrency, parse_defaults,
+    parse_permissions, parse_string_map, stringify_value,
 };
 use super::uses::{parse_uses, parse_workflow_ref};
 
@@ -144,6 +144,7 @@ fn parse_job(
         concurrency,
         container,
         services,
+        expressions: collect_expressions(value, &["steps"]),
         annotations: Vec::new(),
     }
 }
@@ -446,6 +447,7 @@ pub(crate) fn parse_steps(
             continue_on_error: get_field(step, "continue-on-error")
                 .map(stringify_value)
                 .filter(|s| !s.is_empty() && s != "null"),
+            expressions: collect_expressions(step, &[]),
             annotations: Vec::new(),
         })
         .collect()

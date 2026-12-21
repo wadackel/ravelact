@@ -1,3 +1,4 @@
+use crate::expr::template_expressions;
 use crate::ir::*;
 use crate::parser::annotations::{
     attach_annotations, collect_block_scalar_ranges, scan_ravelact_comments,
@@ -21,7 +22,8 @@ pub(crate) use jobs_steps::parse_steps;
 pub(crate) use triggers::{parse_input_decls, parse_output_decls};
 
 use helpers::{
-    parse_concurrency, parse_defaults, parse_permissions, parse_string_map, rel_id, string_field,
+    collect_expressions, parse_concurrency, parse_defaults, parse_permissions, parse_string_map,
+    rel_id, string_field,
 };
 use jobs_steps::{jobs_end_line, parse_jobs};
 use triggers::parse_on;
@@ -71,6 +73,21 @@ pub fn parse_workflow(path: &Path, root: &Path) -> Result<(Workflow, Vec<ParseDi
     let jobs_end_line = jobs_end_line(get_field(&doc, "jobs"));
 
     let triggers = parse_on(get_field(&doc, "on"), path, &mut diagnostics);
+    // Under `on:` only `workflow_call` input defaults and output values are
+    // evaluated; a description may quote `${{ inputs.x }}` without reading it.
+    let mut expressions = collect_expressions(&doc, &["jobs", "on"]);
+    for trigger in &triggers {
+        if let Some(EventExtras::WorkflowCall {
+            inputs, outputs, ..
+        }) = &trigger.extras
+        {
+            let defaults = inputs.iter().filter_map(|i| i.default.as_deref());
+            let values = outputs.iter().filter_map(|o| o.value.as_deref());
+            for text in defaults.chain(values) {
+                expressions.extend(template_expressions(text).into_iter().map(String::from));
+            }
+        }
+    }
 
     let mut wf = Workflow {
         id,
@@ -84,6 +101,7 @@ pub fn parse_workflow(path: &Path, root: &Path) -> Result<(Workflow, Vec<ParseDi
         defaults,
         env,
         concurrency,
+        expressions,
         annotations: Vec::new(),
     };
 

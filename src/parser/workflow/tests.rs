@@ -2596,3 +2596,62 @@ fn jobs_end_line_of_a_flow_mapping_is_its_closing_line() {
 fn jobs_end_line_is_none_without_a_jobs_mapping() {
     assert_eq!(jobs_end_line_of("on: push\nenv:\n  X: 1\n"), None);
 }
+
+#[test]
+fn collects_expressions_per_workflow_job_and_step() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let path = write_workflow(
+        root,
+        ".github/workflows/ci.yml",
+        r#"
+on:
+  workflow_call:
+    inputs:
+      ref: {type: string, description: "defaults to ${{ inputs.other }}"}
+      tag: {type: string, default: "${{ inputs.ref }}"}
+    outputs:
+      o: {value: "${{ jobs.j.outputs.x }}"}
+concurrency:
+  group: g
+  cancel-in-progress: ${{ inputs.cip }}
+jobs:
+  j:
+    if: inputs.flag == 'yes'
+    name: build ${{ inputs.name }}
+    runs-on: [self-hosted, "${{ inputs.label }}"]
+    strategy:
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    steps:
+      - if: ${{ steps.a.outputs.ok }}
+        run: echo ${{ format('}}', inputs.run) }}
+        with:
+          nested: ${{ inputs.with }}
+"#,
+    );
+    let (wf, _) = parse_workflow(&path, root).unwrap();
+    assert_eq!(
+        wf.expressions,
+        vec![" inputs.cip ", " inputs.ref ", " jobs.j.outputs.x "],
+        "workflow level skips `jobs:` and reads only input defaults and output values under `on:`"
+    );
+    let job = &wf.jobs[0];
+    assert_eq!(
+        job.expressions,
+        vec![
+            "inputs.flag == 'yes'",
+            " inputs.name ",
+            " inputs.label ",
+            " fromJSON(needs.setup.outputs.matrix) ",
+        ],
+        "job level reads a bare `if:` and skips `steps:`"
+    );
+    assert_eq!(
+        job.steps[0].expressions,
+        vec![
+            " steps.a.outputs.ok ",
+            " format('}}', inputs.run) ",
+            " inputs.with "
+        ]
+    );
+}

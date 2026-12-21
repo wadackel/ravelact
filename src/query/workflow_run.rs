@@ -157,6 +157,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: vec![],
             jobs_end_line: None,
         }
@@ -187,6 +188,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: vec![],
             jobs_end_line: None,
         }

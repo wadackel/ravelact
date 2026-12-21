@@ -12,7 +12,7 @@ expression: projection
       "subpath": ".github/workflows/deploy.yml"
     }
   ],
-  "schema_version": 13,
+  "schema_version": 14,
   "workflows": [
     {
       "id": ".github/workflows/caller.yml",

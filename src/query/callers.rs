@@ -213,6 +213,7 @@ mod tests {
                     file: PathBuf::new(),
                     line: None,
                 },
+                expressions: Vec::new(),
                 annotations: Vec::new(),
             }],
             calls_workflow: None,
@@ -230,6 +231,7 @@ mod tests {
             concurrency: None,
             container: None,
             services: Default::default(),
+            expressions: Vec::new(),
             annotations: Vec::new(),
         };
         let job2 = Job {
@@ -257,6 +259,7 @@ mod tests {
             concurrency: None,
             container: None,
             services: Default::default(),
+            expressions: Vec::new(),
             annotations: Vec::new(),
         };
 
@@ -278,6 +281,7 @@ mod tests {
                     defaults: None,
                     env: Default::default(),
                     concurrency: None,
+                    expressions: Vec::new(),
                     annotations: Vec::new(),
                     jobs_end_line: None,
                 },
@@ -295,6 +299,7 @@ mod tests {
                     defaults: None,
                     env: Default::default(),
                     concurrency: None,
+                    expressions: Vec::new(),
                     annotations: Vec::new(),
                     jobs_end_line: None,
                 },
@@ -385,6 +390,7 @@ mod tests {
                         file: PathBuf::new(),
                         line: Some(7),
                     },
+                    expressions: Vec::new(),
                     annotations: vec![Annotation {
                         verb: AnnotationVerb::Dispatches,
                         resolution: AnnotationResolution::Resolved {
@@ -408,12 +414,14 @@ mod tests {
                 concurrency: None,
                 container: None,
                 services: Default::default(),
+                expressions: Vec::new(),
                 annotations: Vec::new(),
             }],
             permissions: None,
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         };
@@ -431,6 +439,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         };
@@ -485,6 +494,7 @@ mod tests {
                 file: PathBuf::new(),
                 line: Some(7),
             },
+            expressions: Vec::new(),
             annotations: vec![Annotation {
                 verb: AnnotationVerb::Dispatches,
                 resolution: AnnotationResolution::Resolved {
@@ -526,6 +536,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         };
@@ -585,6 +596,7 @@ mod tests {
                 file: PathBuf::new(),
                 line: None,
             },
+            expressions: Vec::new(),
             annotations: Vec::new(),
         };
         let job = Job {
@@ -608,6 +620,7 @@ mod tests {
             concurrency: None,
             container: None,
             services: Default::default(),
+            expressions: Vec::new(),
             annotations: Vec::new(),
         };
         Workflow {
@@ -624,6 +637,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         }
@@ -647,6 +661,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         };

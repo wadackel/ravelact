@@ -324,6 +324,7 @@ mod tests {
                 file: PathBuf::new(),
                 line: None,
             },
+            expressions: Vec::new(),
             annotations: Vec::new(),
         }
     }
@@ -383,12 +384,14 @@ mod tests {
                 concurrency: None,
                 container: None,
                 services: Default::default(),
+                expressions: Vec::new(),
                 annotations: Vec::new(),
             }],
             permissions: None,
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         }
