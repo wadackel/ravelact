@@ -13,7 +13,7 @@ pub enum TraceNode {
     },
     Action {
         id: ActionId,
-        /// `None` when no manifest exists at `id` (a dangling local `uses:`).
+        /// `None` when no manifest was loaded at `id` (absent, or skipped as unparseable).
         kind: Option<ActionKind>,
         children: Vec<TraceNode>,
     },

@@ -715,13 +715,13 @@ fn walk_table(node: &TraceNode, depth: usize, rows: &mut Vec<Vec<String>>) {
                         walk_table(c, depth + 1, rows);
                     }
                 }
-                TraceNode::Action { id, children, .. } => {
+                TraceNode::Action { id, kind, children } => {
                     rows.push(vec![
                         depth.to_string(),
                         table_kind(KindTag::Action),
                         "uses".into(),
                         id.0.clone(),
-                        note,
+                        format!("{}, {note}", action_note(kind.as_ref())),
                     ]);
                     for c in children {
                         walk_table(c, depth + 1, rows);
@@ -799,7 +799,7 @@ fn walk_table(node: &TraceNode, depth: usize, rows: &mut Vec<Vec<String>>) {
 }
 
 /// Note column for a local action row: its manifest kind, or `missing` when
-/// no manifest exists at the referenced path.
+/// no manifest was loaded at the referenced path (absent or unparseable).
 fn action_note(kind: Option<&ActionKind>) -> &'static str {
     kind.map_or("missing", ActionKind::label)
 }
