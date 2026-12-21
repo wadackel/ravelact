@@ -1114,11 +1114,12 @@ fn cmd_trace(
         TraceFormat::Markdown => {
             println!("### Trace");
             println!();
+            let event_code = markdown::code_cell(event);
             if entries.is_empty() {
-                println!("No entry-point matches found for `{event}`.");
+                println!("No entry-point matches found for {event_code}.");
             } else {
                 println!(
-                    "{} found for `{event}`.",
+                    "{} found for {event_code}.",
                     ui::plural(entries.len(), "entry workflow", "entry workflows")
                 );
                 println!();

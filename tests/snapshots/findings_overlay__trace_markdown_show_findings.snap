@@ -4,7 +4,7 @@ expression: out
 ---
 ### Trace
 
-1 entry workflow found for `pull_request_target`.
+1 entry workflow found for <code>pull_request_target</code>.
 
 | Dep | Kind | Edge | Target | Note |
 |---:|---|---|---|---|
