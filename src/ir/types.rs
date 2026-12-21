@@ -1058,15 +1058,21 @@ pub enum CoarseKind {
 /// Per-scope permission key. Closed enumeration per the GA spec with an
 /// `Unknown` variant for forward compatibility when the spec adds new scopes.
 ///
+/// Serialized as the plain YAML key string (`"pull-requests"`, or the raw
+/// text for `Unknown`), because the IR uses it as a JSON map key and a
+/// newtype variant cannot be one.
+///
 /// GA spec: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(from = "String", into = "String")]
 pub enum ScopeKey {
     Actions,
     ArtifactMetadata,
     Attestations,
     Checks,
+    CodeQuality,
     Contents,
+    CopilotRequests,
     Deployments,
     Discussions,
     IdToken,
@@ -1084,6 +1090,75 @@ pub enum ScopeKey {
     /// Any key not recognized by the current spec; preserved for diagnostics
     /// and forward compatibility.
     Unknown(String),
+}
+
+impl ScopeKey {
+    /// The recognized scope for a YAML key; `None` for anything else.
+    pub fn known_from_str(s: &str) -> Option<Self> {
+        Some(match s {
+            "actions" => Self::Actions,
+            "artifact-metadata" => Self::ArtifactMetadata,
+            "attestations" => Self::Attestations,
+            "checks" => Self::Checks,
+            "code-quality" => Self::CodeQuality,
+            "contents" => Self::Contents,
+            "copilot-requests" => Self::CopilotRequests,
+            "deployments" => Self::Deployments,
+            "discussions" => Self::Discussions,
+            "id-token" => Self::IdToken,
+            "issues" => Self::Issues,
+            "models" => Self::Models,
+            "packages" => Self::Packages,
+            "pages" => Self::Pages,
+            "pull-requests" => Self::PullRequests,
+            "repository-projects" => Self::RepositoryProjects,
+            "security-events" => Self::SecurityEvents,
+            "statuses" => Self::Statuses,
+            "vulnerability-alerts" => Self::VulnerabilityAlerts,
+            _ => return None,
+        })
+    }
+
+    /// The YAML key string (the raw text for `Unknown`).
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Actions => "actions",
+            Self::ArtifactMetadata => "artifact-metadata",
+            Self::Attestations => "attestations",
+            Self::Checks => "checks",
+            Self::CodeQuality => "code-quality",
+            Self::Contents => "contents",
+            Self::CopilotRequests => "copilot-requests",
+            Self::Deployments => "deployments",
+            Self::Discussions => "discussions",
+            Self::IdToken => "id-token",
+            Self::Issues => "issues",
+            Self::Models => "models",
+            Self::Packages => "packages",
+            Self::Pages => "pages",
+            Self::PullRequests => "pull-requests",
+            Self::RepositoryProjects => "repository-projects",
+            Self::SecurityEvents => "security-events",
+            Self::Statuses => "statuses",
+            Self::VulnerabilityAlerts => "vulnerability-alerts",
+            Self::Unknown(s) => s,
+        }
+    }
+}
+
+impl From<String> for ScopeKey {
+    fn from(s: String) -> Self {
+        Self::known_from_str(&s).unwrap_or(Self::Unknown(s))
+    }
+}
+
+impl From<ScopeKey> for String {
+    fn from(key: ScopeKey) -> Self {
+        match key {
+            ScopeKey::Unknown(s) => s,
+            known => known.as_str().to_string(),
+        }
+    }
 }
 
 /// Per-scope access level. Values: `read`, `write`, `none`.
@@ -1628,14 +1703,19 @@ mod tests {
     fn scope_key_unknown_roundtrip() {
         let key = ScopeKey::Unknown("future-scope".into());
         let json = serde_json::to_string(&key).unwrap();
-        // With rename_all = "kebab-case", the Unknown tuple variant serializes
-        // as {"unknown":"future-scope"} — kebab-case of "Unknown" is "unknown".
-        assert!(
-            json.contains("\"unknown\"") && json.contains("\"future-scope\""),
-            "got: {json}"
-        );
+        assert_eq!(json, "\"future-scope\"", "got: {json}");
         let back: ScopeKey = serde_json::from_str(&json).unwrap();
         assert_eq!(back, key);
+    }
+
+    #[test]
+    fn scope_key_unknown_serializes_as_map_key() {
+        let mut map = BTreeMap::new();
+        map.insert(ScopeKey::Unknown("future-scope".into()), ScopeAccess::Read);
+        map.insert(ScopeKey::CodeQuality, ScopeAccess::Write);
+        let json = serde_json::to_string(&Permissions::Scopes(map.clone())).unwrap();
+        let back: Permissions = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, Permissions::Scopes(map));
     }
 
     #[test]

@@ -13,7 +13,9 @@ const KNOWN_SCOPES: &[ScopeKey] = &[
     ScopeKey::ArtifactMetadata,
     ScopeKey::Attestations,
     ScopeKey::Checks,
+    ScopeKey::CodeQuality,
     ScopeKey::Contents,
+    ScopeKey::CopilotRequests,
     ScopeKey::Deployments,
     ScopeKey::Discussions,
     ScopeKey::IdToken,
@@ -36,55 +38,38 @@ pub(crate) enum Level {
     Write,
 }
 
-fn scope_access_to_level(a: &ScopeAccess) -> Level {
+/// Per-scope token level as far as the analyzer can tell: `None` means the
+/// declaration could not be read (an unrecognized coarse string or access
+/// value), so no claim is made about that scope.
+type Caps = BTreeMap<&'static str, Option<Level>>;
+
+fn scope_access_to_level(a: &ScopeAccess) -> Option<Level> {
     match a {
-        ScopeAccess::Read => Level::Read,
-        ScopeAccess::Write => Level::Write,
-        // Unknown access values are treated conservatively as `None` — the
-        // analyzer makes no claim rather than risk false positives.
-        ScopeAccess::None | ScopeAccess::Unknown(_) => Level::None,
+        ScopeAccess::Read => Some(Level::Read),
+        ScopeAccess::Write => Some(Level::Write),
+        ScopeAccess::None => Some(Level::None),
+        ScopeAccess::Unknown(_) => None,
     }
 }
 
-/// Returns the string label used in analyzer output for a known scope.
-/// `Unknown` variants are not in `KNOWN_SCOPES` and are never passed here.
-fn scope_key_label(key: &ScopeKey) -> &'static str {
-    match key {
-        ScopeKey::Actions => "actions",
-        ScopeKey::ArtifactMetadata => "artifact-metadata",
-        ScopeKey::Attestations => "attestations",
-        ScopeKey::Checks => "checks",
-        ScopeKey::Contents => "contents",
-        ScopeKey::Deployments => "deployments",
-        ScopeKey::Discussions => "discussions",
-        ScopeKey::IdToken => "id-token",
-        ScopeKey::Issues => "issues",
-        ScopeKey::Models => "models",
-        ScopeKey::Packages => "packages",
-        ScopeKey::Pages => "pages",
-        ScopeKey::PullRequests => "pull-requests",
-        ScopeKey::RepositoryProjects => "repository-projects",
-        ScopeKey::SecurityEvents => "security-events",
-        ScopeKey::Statuses => "statuses",
-        ScopeKey::VulnerabilityAlerts => "vulnerability-alerts",
-        // Not reachable via KNOWN_SCOPES but must be exhaustive.
-        ScopeKey::Unknown(s) => {
-            // Safety: this arm is unreachable for KNOWN_SCOPES iteration.
-            // Return a leak-free static placeholder. The caller never reaches
-            // this arm in practice.
-            let _ = s;
-            "<unknown>"
-        }
-    }
+/// A cap of `write` on every known scope: nothing can exceed it. Stands in
+/// for an entry job that declares no `permissions:`, whose real cap is the
+/// repository default the analyzer cannot see.
+fn unbounded_caps() -> Caps {
+    KNOWN_SCOPES
+        .iter()
+        .map(|key| (key.as_str(), Some(Level::Write)))
+        .collect()
 }
 
-/// Expand a `Permissions` declaration into a `BTreeMap<scope_label, Level>`
-/// over the known scope set. `Coarse(ReadAll)` and `Coarse(WriteAll)` fan out
-/// to every scope. `Scopes(map)` reads each declared scope's level and fills
-/// the rest with `None` (per GHA spec: undeclared scopes inside a
-/// `permissions:` block are denied). `Coarse(Unknown(_))` yields an empty map
-/// — the analyzer makes no claim rather than risk false positives.
-pub(crate) fn normalize(p: &Permissions) -> BTreeMap<&'static str, Level> {
+/// Expand a `Permissions` declaration into per-scope levels over the known
+/// scope set. `Coarse(ReadAll)` and `Coarse(WriteAll)` fan out to every
+/// scope. `Scopes(map)` reads each declared scope's level and fills the rest
+/// with `none` (per GHA spec: undeclared scopes inside a `permissions:` block
+/// are denied). An unrecognized coarse string, or an unrecognized access
+/// value for a scope, yields an unknown level — the analyzer makes no claim
+/// rather than risk false positives.
+pub(crate) fn normalize(p: &Permissions) -> Caps {
     let mut out = BTreeMap::new();
     match p {
         Permissions::Coarse(kind) => {
@@ -93,10 +78,8 @@ pub(crate) fn normalize(p: &Permissions) -> BTreeMap<&'static str, Level> {
                 CoarseKind::WriteAll => Some(Level::Write),
                 CoarseKind::Unknown(_) => None,
             };
-            if let Some(level) = level {
-                for key in KNOWN_SCOPES {
-                    out.insert(scope_key_label(key), level);
-                }
+            for key in KNOWN_SCOPES {
+                out.insert(key.as_str(), level);
             }
         }
         Permissions::Scopes(map) => {
@@ -104,8 +87,8 @@ pub(crate) fn normalize(p: &Permissions) -> BTreeMap<&'static str, Level> {
                 let level = map
                     .get(key)
                     .map(scope_access_to_level)
-                    .unwrap_or(Level::None);
-                out.insert(scope_key_label(key), level);
+                    .unwrap_or(Some(Level::None));
+                out.insert(key.as_str(), level);
             }
         }
     }
@@ -121,7 +104,7 @@ pub(crate) fn normalize(p: &Permissions) -> BTreeMap<&'static str, Level> {
 pub(crate) fn job_effective(
     workflow_perms: Option<&Permissions>,
     job_perms: Option<&Permissions>,
-) -> Option<BTreeMap<&'static str, Level>> {
+) -> Option<Caps> {
     if let Some(j) = job_perms {
         Some(normalize(j))
     } else {
@@ -266,15 +249,16 @@ pub fn check(ir: &Ir) -> Vec<Finding> {
             continue;
         }
         for entry_job in &entry_wf.jobs {
-            // None cap means neither layer declared anything; the
-            // `ImplicitRepoDefault` finding already surfaces that exposure,
-            // so the chain walk skips it to avoid duplicate counting.
-            let Some(cap) = job_effective(
+            // Neither layer declared anything: the cap is the repository
+            // default, which the analyzer cannot see. `ImplicitRepoDefault`
+            // surfaces that exposure; the walk still runs from an unbounded
+            // cap so a narrowing hop further down is checked against the
+            // callees below it.
+            let cap = job_effective(
                 entry_wf.permissions.as_ref(),
                 entry_job.permissions.as_ref(),
-            ) else {
-                continue;
-            };
+            )
+            .unwrap_or_else(unbounded_caps);
             ctx.seed(entry_wf, entry_job, &cap);
         }
     }
@@ -383,34 +367,34 @@ fn location_key(loc: &FindingLocation) -> String {
     }
 }
 
-/// Per-scope `min(a, b)` over the known scope set. Any scope absent from a
-/// map (the `Coarse(Unknown(_))` case, where `normalize` returns an empty
-/// map) is treated as `Level::None` — the most conservative choice: an
-/// unknown coarse declaration narrows the cap to `none` everywhere rather
-/// than risk false negatives downstream. Same fallback applies to scopes
-/// outside `KNOWN_SCOPES`.
-fn min_per_scope(
-    a: &BTreeMap<&'static str, Level>,
-    b: &BTreeMap<&'static str, Level>,
-) -> BTreeMap<&'static str, Level> {
-    let mut out = BTreeMap::new();
-    for scope in KNOWN_SCOPES {
-        let label = scope_key_label(scope);
-        let av = a.get(label).copied().unwrap_or(Level::None);
-        let bv = b.get(label).copied().unwrap_or(Level::None);
-        out.insert(label, av.min(bv));
-    }
-    out
+/// Per-scope `min(a, b)` over the known scope set. A cap is only ever used as
+/// an upper bound, so a readable side still bounds the result when the other
+/// is unknown; the result is unknown only when both are.
+fn min_per_scope(a: &Caps, b: &Caps) -> Caps {
+    KNOWN_SCOPES
+        .iter()
+        .map(|scope| {
+            let label = scope.as_str();
+            let av = a.get(label).copied().flatten();
+            let bv = b.get(label).copied().flatten();
+            let level = match (av, bv) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (Some(x), None) | (None, Some(x)) => Some(x),
+                (None, None) => None,
+            };
+            (label, level)
+        })
+        .collect()
 }
 
 /// Compute the cap that applies inside a callee job, given the cap entering
 /// the call edge and the callee's workflow / job-level declarations.
 /// Omitted layers inherit the inbound cap unchanged.
 fn propagated_cap(
-    cap: &BTreeMap<&'static str, Level>,
+    cap: &Caps,
     wf_perms: Option<&Permissions>,
     job_perms: Option<&Permissions>,
-) -> BTreeMap<&'static str, Level> {
+) -> Caps {
     let after_wf = match wf_perms.map(normalize) {
         Some(d) => min_per_scope(cap, &d),
         None => cap.clone(),
@@ -422,18 +406,18 @@ fn propagated_cap(
 }
 
 /// Per-scope `decl > cap` check. Returns the labels (in `KNOWN_SCOPES`
-/// iteration order) of every scope where `decl` exceeds `cap`.
-fn scopes_exceeding(
-    cap: &BTreeMap<&'static str, Level>,
-    decl: &BTreeMap<&'static str, Level>,
-) -> Vec<String> {
+/// iteration order) of every scope where `decl` provably exceeds `cap`; a
+/// scope with an unknown level on either side is never reported.
+fn scopes_exceeding(cap: &Caps, decl: &Caps) -> Vec<String> {
     let mut out = Vec::new();
     for scope in KNOWN_SCOPES {
-        let label = scope_key_label(scope);
-        let cap_lvl = cap.get(label).copied().unwrap_or(Level::None);
-        let dec_lvl = decl.get(label).copied().unwrap_or(Level::None);
-        if dec_lvl > cap_lvl {
-            out.push(label.to_string());
+        let label = scope.as_str();
+        let cap_lvl = cap.get(label).copied().flatten();
+        let dec_lvl = decl.get(label).copied().flatten();
+        if let (Some(cap_lvl), Some(dec_lvl)) = (cap_lvl, dec_lvl) {
+            if dec_lvl > cap_lvl {
+                out.push(label.to_string());
+            }
         }
     }
     out
@@ -458,7 +442,7 @@ struct DfsCtx<'a> {
 }
 
 impl<'a> DfsCtx<'a> {
-    fn seed(&mut self, entry_wf: &Workflow, entry_job: &Job, cap: &BTreeMap<&'static str, Level>) {
+    fn seed(&mut self, entry_wf: &Workflow, entry_job: &Job, cap: &Caps) {
         self.path.push(ChainStep {
             workflow: entry_wf.id.0.clone(),
             job: entry_job.id.0.clone(),
@@ -469,12 +453,7 @@ impl<'a> DfsCtx<'a> {
         self.path.pop();
     }
 
-    fn descend(
-        &mut self,
-        current_wf: &Workflow,
-        current_job: &Job,
-        cap: &BTreeMap<&'static str, Level>,
-    ) {
+    fn descend(&mut self, current_wf: &Workflow, current_job: &Job, cap: &Caps) {
         let Some(call) = &current_job.calls_workflow else {
             return;
         };
@@ -960,8 +939,158 @@ mod tests {
         let effective = job_effective(Some(&wf_perms), Some(&job_perms)).unwrap();
         // Job's explicit Scopes wins; only `contents` is Read; `actions`
         // (declared by write-all at the workflow level) is dropped to None.
-        assert_eq!(effective.get("contents").copied(), Some(Level::Read));
-        assert_eq!(effective.get("actions").copied(), Some(Level::None));
-        assert_eq!(effective.get("id-token").copied(), Some(Level::None));
+        assert_eq!(effective.get("contents").copied(), Some(Some(Level::Read)));
+        assert_eq!(effective.get("actions").copied(), Some(Some(Level::None)));
+        assert_eq!(effective.get("id-token").copied(), Some(Some(Level::None)));
+    }
+
+    fn escalations(findings: &[Finding]) -> Vec<&Finding> {
+        findings
+            .iter()
+            .filter(|f| matches!(&f.kind, FindingKind::CalleeEscalatesCaller { .. }))
+            .collect()
+    }
+
+    /// Entry declares nothing, the middle hop narrows to `contents: read`,
+    /// and the leaf asks for `contents: write`.
+    #[test]
+    fn undeclared_entry_still_checks_escalation_below_a_narrowing_hop() {
+        let entry = entry_workflow(
+            "main.yaml",
+            vec![calling_job("call", "main.yaml", "mid.yaml")],
+            None,
+        );
+        let mid = callable_workflow(
+            "mid.yaml",
+            vec![calling_job("call2", "mid.yaml", "leaf.yaml")],
+            Some(scopes_map(&[(ScopeKey::Contents, ScopeAccess::Read)])),
+        );
+        let mut leaf_job = empty_job("j", "leaf.yaml");
+        leaf_job.permissions = Some(scopes_map(&[(ScopeKey::Contents, ScopeAccess::Write)]));
+        let leaf = callable_workflow("leaf.yaml", vec![leaf_job], None);
+
+        let findings = check(&ir_with(vec![entry, mid, leaf]));
+        let found = escalations(&findings);
+        assert_eq!(found.len(), 1, "{findings:#?}");
+        let FindingKind::CalleeEscalatesCaller {
+            caller,
+            callee,
+            callee_job,
+            scopes,
+            chain,
+            ..
+        } = &found[0].kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(caller, "mid.yaml");
+        assert_eq!(callee, "leaf.yaml");
+        assert_eq!(callee_job, "j");
+        assert_eq!(scopes, &["contents".to_string()]);
+        assert_eq!(chain.len(), 2);
+    }
+
+    /// With no declared cap anywhere above, a direct callee cannot be said to
+    /// escalate: the repository default is unknown.
+    #[test]
+    fn undeclared_entry_makes_no_claim_about_its_direct_callee() {
+        let entry = entry_workflow(
+            "main.yaml",
+            vec![calling_job("call", "main.yaml", "leaf.yaml")],
+            None,
+        );
+        let mut leaf_job = empty_job("j", "leaf.yaml");
+        leaf_job.permissions = Some(scopes_map(&[(ScopeKey::Contents, ScopeAccess::Write)]));
+        let leaf = callable_workflow("leaf.yaml", vec![leaf_job], None);
+
+        let findings = check(&ir_with(vec![entry, leaf]));
+        assert!(escalations(&findings).is_empty(), "{findings:#?}");
+    }
+
+    fn leaf_reading_contents() -> Workflow {
+        let mut leaf_job = empty_job("j", "leaf.yaml");
+        leaf_job.permissions = Some(scopes_map(&[(ScopeKey::Contents, ScopeAccess::Read)]));
+        callable_workflow("leaf.yaml", vec![leaf_job], None)
+    }
+
+    #[test]
+    fn unrecognised_coarse_caller_value_makes_no_claim() {
+        let entry = entry_workflow(
+            "main.yaml",
+            vec![calling_job("c", "main.yaml", "leaf.yaml")],
+            Some(Permissions::Coarse(CoarseKind::Unknown("bogus".into()))),
+        );
+        let findings = check(&ir_with(vec![entry, leaf_reading_contents()]));
+        assert!(escalations(&findings).is_empty(), "{findings:#?}");
+    }
+
+    #[test]
+    fn unrecognised_access_value_in_caller_makes_no_claim_for_that_scope() {
+        let entry = entry_workflow(
+            "main.yaml",
+            vec![calling_job("c", "main.yaml", "leaf.yaml")],
+            Some(scopes_map(&[(
+                ScopeKey::Contents,
+                ScopeAccess::Unknown("Read".into()),
+            )])),
+        );
+        let findings = check(&ir_with(vec![entry, leaf_reading_contents()]));
+        assert!(escalations(&findings).is_empty(), "{findings:#?}");
+    }
+
+    /// A scope the caller declares as `none` stays decidable even when
+    /// another scope in the same block is unreadable.
+    #[test]
+    fn readable_scopes_still_escalate_next_to_an_unreadable_one() {
+        let entry = entry_workflow(
+            "main.yaml",
+            vec![calling_job("c", "main.yaml", "leaf.yaml")],
+            Some(scopes_map(&[(
+                ScopeKey::Issues,
+                ScopeAccess::Unknown("writ".into()),
+            )])),
+        );
+        let findings = check(&ir_with(vec![entry, leaf_reading_contents()]));
+        let found = escalations(&findings);
+        assert_eq!(found.len(), 1, "{findings:#?}");
+        let FindingKind::CalleeEscalatesCaller { scopes, .. } = &found[0].kind else {
+            unreachable!()
+        };
+        assert_eq!(scopes, &["contents".to_string()]);
+    }
+
+    #[test]
+    fn unknown_level_min_keeps_the_readable_upper_bound() {
+        let unknown = normalize(&Permissions::Coarse(CoarseKind::Unknown("x".into())));
+        let read = normalize(&Permissions::Coarse(CoarseKind::ReadAll));
+        assert_eq!(
+            min_per_scope(&unknown, &unknown).get("contents"),
+            Some(&None)
+        );
+        assert_eq!(
+            min_per_scope(&unknown, &read).get("contents"),
+            Some(&Some(Level::Read))
+        );
+    }
+
+    /// entry `contents: read` -> mid with an unreadable declaration -> leaf
+    /// `contents: write`: the entry's cap still proves the escalation.
+    #[test]
+    fn unreadable_middle_hop_still_bounded_by_entry_cap() {
+        let entry = entry_workflow(
+            "main.yaml",
+            vec![calling_job("call", "main.yaml", "mid.yaml")],
+            Some(scopes_map(&[(ScopeKey::Contents, ScopeAccess::Read)])),
+        );
+        let mid = callable_workflow(
+            "mid.yaml",
+            vec![calling_job("call2", "mid.yaml", "leaf.yaml")],
+            Some(Permissions::Coarse(CoarseKind::Unknown("bogus".into()))),
+        );
+        let mut leaf_job = empty_job("j", "leaf.yaml");
+        leaf_job.permissions = Some(scopes_map(&[(ScopeKey::Contents, ScopeAccess::Write)]));
+        let leaf = callable_workflow("leaf.yaml", vec![leaf_job], None);
+        let findings = check(&ir_with(vec![entry, mid, leaf]));
+        assert_eq!(escalations(&findings).len(), 1, "{findings:#?}");
     }
 }

@@ -2469,6 +2469,37 @@ jobs:
             "non-sequence dimension is dropped"
         );
     }
+
+    #[test]
+    fn parse_permissions_accepts_code_quality_and_copilot_requests() {
+        let node = yaml_node("code-quality: read\ncopilot-requests: write");
+        let mut diags = Vec::new();
+        let perms = parse_permissions(Some(&node), &mut diags, Path::new("test.yaml"));
+        assert!(diags.is_empty(), "both are recognised scopes: {diags:?}");
+        match perms {
+            Some(Permissions::Scopes(scopes)) => {
+                assert_eq!(scopes.get(&ScopeKey::CodeQuality), Some(&ScopeAccess::Read));
+                assert_eq!(
+                    scopes.get(&ScopeKey::CopilotRequests),
+                    Some(&ScopeAccess::Write)
+                );
+            }
+            other => panic!("expected Scopes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn str_list_from_accepts_scalar_and_sequence_and_ignores_other_shapes() {
+        assert_eq!(
+            super::helpers::str_list_from(&yaml_node("main")),
+            vec!["main".to_string()]
+        );
+        assert_eq!(
+            super::helpers::str_list_from(&yaml_node("[a, b]")),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert!(super::helpers::str_list_from(&yaml_node("k: v")).is_empty());
+    }
 }
 
 #[test]
