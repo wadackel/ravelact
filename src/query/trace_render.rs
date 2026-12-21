@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::ir::{AnnotationVerb, ExternalActionRef};
+use crate::ir::{ActionKind, AnnotationVerb, ExternalActionRef};
 use crate::markdown;
 use crate::query::trace::{CycleTarget, TraceEntry, TraceNode};
 use crate::ui::{KindTag, Ui};
@@ -622,13 +622,13 @@ fn walk_table(node: &TraceNode, depth: usize, rows: &mut Vec<Vec<String>>) {
                 walk_table(c, depth + 1, rows);
             }
         }
-        TraceNode::Action { id, children } => {
+        TraceNode::Action { id, kind, children } => {
             rows.push(vec![
                 depth.to_string(),
                 table_kind(KindTag::Action),
                 "uses".into(),
                 id.0.clone(),
-                "composite".into(),
+                action_note(kind.as_ref()).into(),
             ]);
             for c in children {
                 walk_table(c, depth + 1, rows);
@@ -715,13 +715,13 @@ fn walk_table(node: &TraceNode, depth: usize, rows: &mut Vec<Vec<String>>) {
                         walk_table(c, depth + 1, rows);
                     }
                 }
-                TraceNode::Action { id, children } => {
+                TraceNode::Action { id, kind, children } => {
                     rows.push(vec![
                         depth.to_string(),
                         table_kind(KindTag::Action),
                         "uses".into(),
                         id.0.clone(),
-                        note,
+                        format!("{}, {note}", action_note(kind.as_ref())),
                     ]);
                     for c in children {
                         walk_table(c, depth + 1, rows);
@@ -798,13 +798,30 @@ fn walk_table(node: &TraceNode, depth: usize, rows: &mut Vec<Vec<String>>) {
     }
 }
 
+/// Note column for a local action row: its manifest kind, or `missing` when
+/// no manifest was loaded at the referenced path (absent or unparseable).
+fn action_note(kind: Option<&ActionKind>) -> &'static str {
+    kind.map_or("missing", ActionKind::label)
+}
+
 fn table_kind(kind: KindTag<'_>) -> String {
     kind.as_str().into()
 }
 
 fn render_rows(headers: &[&str], rows: &[Vec<String>]) -> String {
+    // A cell holding a line break (a multi-line `if:`) would split its row,
+    // so every cell is flattened here rather than at each producer. A block
+    // scalar's trailing newline would leave a trailing space, hence the trim.
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|c| markdown::normalize_cell_text(c).trim().to_string())
+                .collect()
+        })
+        .collect();
     let mut widths: Vec<usize> = headers.iter().map(|h| display_width(h)).collect();
-    for row in rows {
+    for row in &rows {
         debug_assert_eq!(
             row.len(),
             headers.len(),
@@ -827,7 +844,7 @@ fn render_rows(headers: &[&str], rows: &[Vec<String>]) -> String {
         }
     }
     out.push('\n');
-    for row in rows {
+    for row in &rows {
         for (i, cell) in row.iter().enumerate() {
             if i > 0 {
                 out.push_str("  ");
@@ -918,6 +935,7 @@ mod tests {
                 ))),
                 TraceNode::Action {
                     id: ActionId(".github/actions/setup".into()),
+                    kind: Some(ActionKind::Composite),
                     children: vec![],
                 },
                 ext("actions", "cache", "v3"),
@@ -1401,6 +1419,79 @@ mod tests {
             out.contains("alpine  [docker]  :3.8"),
             "expected docker label: {out}"
         );
+    }
+
+    #[test]
+    fn render_table_flattens_multiline_note_to_one_row() {
+        let tree = vec![TraceNode::Workflow {
+            id: WorkflowId(".github/workflows/ci.yml".into()),
+            children: vec![TraceNode::Guarded {
+                if_expr: "a == 'x'\n&& b\n".into(),
+                inner: Box::new(ext("actions", "checkout", "v4")),
+            }],
+        }];
+        let out = render_table(&entries_from(tree), true);
+        assert_eq!(out.lines().count(), 3, "row split: {out:?}");
+        assert!(out.contains("if: a == 'x' && b"), "{out:?}");
+    }
+
+    #[test]
+    fn render_table_action_note_follows_kind_and_flags_missing() {
+        let action = |id: &str, kind: Option<ActionKind>| TraceNode::Action {
+            id: ActionId(id.into()),
+            kind,
+            children: vec![],
+        };
+        let tree = vec![TraceNode::Workflow {
+            id: WorkflowId(".github/workflows/ci.yml".into()),
+            children: vec![
+                action(
+                    "js",
+                    Some(ActionKind::JavaScript {
+                        node_version: "24".into(),
+                    }),
+                ),
+                action("dk", Some(ActionKind::Docker)),
+                action("comp", Some(ActionKind::Composite)),
+                action("gone", None),
+            ],
+        }];
+        let out = render_table(&entries_from(tree), true);
+        let notes: Vec<&str> = out
+            .lines()
+            .skip(2)
+            .map(|l| l.split_whitespace().last().unwrap())
+            .collect();
+        assert_eq!(
+            notes,
+            ["javascript", "docker", "composite", "missing"],
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn render_table_guarded_action_keeps_kind_before_if() {
+        let guarded = |kind: Option<ActionKind>| TraceNode::Guarded {
+            if_expr: "x\n".into(),
+            inner: Box::new(TraceNode::Action {
+                id: ActionId("a".into()),
+                kind,
+                children: vec![],
+            }),
+        };
+        let tree = vec![TraceNode::Workflow {
+            id: WorkflowId(".github/workflows/ci.yml".into()),
+            children: vec![
+                guarded(Some(ActionKind::JavaScript {
+                    node_version: "24".into(),
+                })),
+                guarded(None),
+            ],
+        }];
+        let out = render_table(&entries_from(tree), true);
+        let notes: Vec<&str> = out.lines().skip(2).collect();
+        assert!(notes[0].ends_with("javascript, if: x"), "{out}");
+        assert!(notes[1].ends_with("missing, if: x"), "{out}");
     }
 
     #[test]

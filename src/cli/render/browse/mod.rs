@@ -851,7 +851,7 @@ fn collect_trace_node_ids(node: &trace_query::TraceNode, out: &mut HashSet<Strin
                 collect_trace_node_ids(c, out);
             }
         }
-        TraceNode::Action { id, children } => {
+        TraceNode::Action { id, children, .. } => {
             out.insert(action_node_id(id));
             for c in children {
                 collect_trace_node_ids(c, out);

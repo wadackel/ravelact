@@ -13,6 +13,8 @@ pub enum TraceNode {
     },
     Action {
         id: ActionId,
+        /// `None` when no manifest was loaded at `id` (absent, or skipped as unparseable).
+        kind: Option<ActionKind>,
         children: Vec<TraceNode>,
     },
     External(ExternalActionRef),
@@ -219,7 +221,7 @@ fn trace_json_node(node: &TraceNode) -> TraceJsonNode {
             id: id.0.clone(),
             children: children.iter().map(trace_json_node).collect(),
         },
-        TraceNode::Action { id, children } => TraceJsonNode::Action {
+        TraceNode::Action { id, children, .. } => TraceJsonNode::Action {
             id: id.0.clone(),
             children: children.iter().map(trace_json_node).collect(),
         },
@@ -579,6 +581,7 @@ fn walk_action(
     visiting_action.remove(&id.0);
     TraceNode::Action {
         id: id.clone(),
+        kind: act_lookup.get(id.0.as_str()).map(|a| a.kind.clone()),
         children,
     }
 }
@@ -788,6 +791,7 @@ mod tests {
                 id: WorkflowId(".github/workflows/ci.yml".into()),
                 children: vec![TraceNode::Action {
                     id: ActionId(".github/actions/setup".into()),
+                    kind: Some(ActionKind::Composite),
                     children: vec![
                         TraceNode::External(ExternalActionRef {
                             owner: "actions".into(),
@@ -1158,6 +1162,7 @@ mod tests {
         let TraceNode::Action {
             id: outer_id,
             children: outer_children,
+            ..
         } = &children[0]
         else {
             panic!("expected Action node, got {:?}", children[0]);

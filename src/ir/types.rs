@@ -998,6 +998,19 @@ pub enum ActionKind {
     Docker,
 }
 
+impl ActionKind {
+    /// Lowercase single-token label used in `local-action-<kind>` rows, the
+    /// `kind` field of `orphans` / `impact` JSON, and the `trace` table note.
+    /// `JavaScript` drops `node_version`; that detail lives in the `dump` surface.
+    pub fn label(&self) -> &'static str {
+        match self {
+            ActionKind::Composite => "composite",
+            ActionKind::JavaScript { .. } => "javascript",
+            ActionKind::Docker => "docker",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InputDecl {
     pub name: String,
@@ -1225,6 +1238,19 @@ pub struct ExternalActionRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_kind_label_covers_all_kinds() {
+        assert_eq!(ActionKind::Composite.label(), "composite");
+        assert_eq!(
+            ActionKind::JavaScript {
+                node_version: "20".to_string(),
+            }
+            .label(),
+            "javascript"
+        );
+        assert_eq!(ActionKind::Docker.label(), "docker");
+    }
     use std::path::PathBuf;
 
     #[test]

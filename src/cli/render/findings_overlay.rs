@@ -381,7 +381,7 @@ fn collect_trace_nodes(node: &crate::query::trace::TraceNode, scope: &mut Vec<(N
                 collect_trace_nodes(c, scope);
             }
         }
-        TraceNode::Action { id, children } => {
+        TraceNode::Action { id, children, .. } => {
             scope.push((NodeKey::Action(id.clone()), id.0.clone()));
             for c in children {
                 collect_trace_nodes(c, scope);

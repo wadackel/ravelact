@@ -16,7 +16,8 @@ pub(crate) fn code_cell(text: &str) -> String {
     )
 }
 
-fn normalize_cell_text(text: &str) -> String {
+/// Collapse each run of line breaks to one space so a cell stays on one line.
+pub(crate) fn normalize_cell_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last_was_space = false;
     for ch in text.chars() {
