@@ -286,7 +286,7 @@ The following flags are global and apply to every subcommand:
 | Flag | Purpose |
 |---|---|
 | `--root <path>` | Repository root to scan (default: current working directory). |
-| `--no-cache` | Bypass the IR cache (under `${XDG_STATE_HOME}/ravelact/`) and force a full rebuild. |
+| `--no-cache` | Bypass the IR cache (under `${XDG_STATE_HOME}/ravelact/`): rebuild without reading or writing it. |
 | `--exclude <glob>` | Exclude local-action manifests whose workspace-relative path matches the glob. Repeatable. Useful for skipping `tests/fixtures/**`-style intentional test data when dogfooding `ravelact` on its own repo, or for narrowing analysis to a sub-tree of a monorepo. Workflow files under `.github/workflows/` are not affected. |
 | `--color auto\|always\|never` | Control ANSI colour. `auto` colourises only when stdout is a TTY and `NO_COLOR` is unset; `always` forces colour unless `NO_COLOR` is set; `never` disables it. JSON output never includes ANSI escape codes. |
 
@@ -807,7 +807,7 @@ The graph is built once at server start — there is no live reload, so re-run t
 
 #### `build`
 
-Discover workflows + local actions (composite / JavaScript / Docker), then populate or reuse the IR cache at `${XDG_STATE_HOME}/ravelact/repo-<sha8>/cache.json` (or `$HOME/.local/state/ravelact/...` when `XDG_STATE_HOME` is unset). `--no-cache` forces a rebuild. Prints a status header plus a summary table; the `--format` flag does not apply.
+Discover workflows + local actions (composite / JavaScript / Docker), then populate or reuse the IR cache at `${XDG_STATE_HOME}/ravelact/repo-<sha8>/cache.json` (or `$HOME/.local/state/ravelact/...` when `XDG_STATE_HOME` is unset). `--no-cache` rebuilds without reading or writing the cache, and the `cache` row shows `disabled`. Prints a status header plus a summary table; the `--format` flag does not apply.
 
 ```sh
 ravelact build
@@ -841,8 +841,8 @@ All other IR-consuming commands build the IR implicitly on first run via the sam
 
 `<sha8>` is the first 8 hex chars of an FNV-1a hash of the absolute repo path, so separate checkouts never collide and local directory names do not leak into cache paths.
 
-> [!IMPORTANT]
-> At least one of `XDG_STATE_HOME` or `HOME` must be set. If both are unset (e.g. in a stripped-down container), every IR-consuming subcommand exits with an error pointing at this requirement; pass `XDG_STATE_HOME=/tmp/ravelact-state` (or any writable directory) to recover.
+> [!NOTE]
+> The cache only saves work. If both `XDG_STATE_HOME` and `HOME` are unset (e.g. in a stripped-down container), or the cache file cannot be written (e.g. a read-only cache restored in CI), commands print a `warn:` line to stderr and still produce their normal output and exit code; `build` shows the `cache` row as `disabled` or `not saved`. Point `XDG_STATE_HOME` at a writable directory to keep the cache, or pass `--no-cache` to skip it without a warning.
 
 The cache is keyed by an internal `SCHEMA_VERSION`; schema-changing releases rebuild it automatically. Adopters do **not** need any `.gitignore` entry for `ravelact` — the cache lives outside the repository.
 

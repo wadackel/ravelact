@@ -566,3 +566,92 @@ fn empty_and_comment_only_workflows_are_skipped_with_diagnostic() {
         ))
         .stdout(predicate::str::contains("built with diagnostics"));
 }
+
+// ---------------------------------------------------------------------------
+// Cache state directory that cannot be used -> report still printed
+// ---------------------------------------------------------------------------
+
+/// Run `triggers` on a one-workflow repo with `env` applied on top of the
+/// usual test environment, and return the assertion for further checks.
+fn triggers_with_env(env: &[(&str, Option<&Path>)], extra: &[&str]) -> assert_cmd::assert::Assert {
+    let tmp = empty_repo();
+    write_file(tmp.path(), ".github/workflows/m.yaml", TINY_VALID_WORKFLOW);
+    let mut args = extra.to_vec();
+    args.push("triggers");
+    let mut c = cmd(tmp.path(), &args);
+    for (key, value) in env {
+        match value {
+            Some(value) => c.env(key, value),
+            None => c.env_remove(key),
+        };
+    }
+    c.assert()
+}
+
+#[test]
+fn unwritable_state_dir_warns_and_still_reports() {
+    let state = empty_repo();
+    let file = state.path().join("not-a-dir");
+    fs::write(&file, "").expect("write placeholder file");
+
+    triggers_with_env(&[("XDG_STATE_HOME", Some(&file))], &[])
+        .success()
+        .code(0)
+        .stdout(predicate::str::contains("push"))
+        .stderr(predicate::str::contains("warn: IR cache not saved:"));
+}
+
+#[test]
+fn no_cache_does_not_touch_unusable_state_dir() {
+    let state = empty_repo();
+    let file = state.path().join("not-a-dir");
+    fs::write(&file, "").expect("write placeholder file");
+
+    triggers_with_env(&[("XDG_STATE_HOME", Some(&file))], &["--no-cache"])
+        .success()
+        .code(0)
+        .stdout(predicate::str::contains("push"))
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn missing_home_and_xdg_disables_cache_with_warning() {
+    triggers_with_env(&[("XDG_STATE_HOME", None), ("HOME", None)], &[])
+        .success()
+        .code(0)
+        .stdout(predicate::str::contains("push"))
+        .stderr(predicate::str::contains("warn: IR cache disabled:"));
+}
+
+#[test]
+fn missing_home_and_xdg_is_silent_under_no_cache() {
+    triggers_with_env(&[("XDG_STATE_HOME", None), ("HOME", None)], &["--no-cache"])
+        .success()
+        .code(0)
+        .stdout(predicate::str::contains("push"))
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn source_with_mtime_before_1970_is_analysed() {
+    let tmp = empty_repo();
+    write_file(tmp.path(), ".github/workflows/m.yaml", TINY_VALID_WORKFLOW);
+    let before_epoch = std::time::UNIX_EPOCH - std::time::Duration::from_secs(10 * 365 * 86_400);
+    fs::File::options()
+        .write(true)
+        .open(tmp.path().join(".github/workflows/m.yaml"))
+        .and_then(|f| f.set_modified(before_epoch))
+        .expect("set pre-1970 mtime");
+
+    for args in [
+        &["--no-cache", "triggers"][..],
+        &["triggers"],
+        &["triggers"],
+    ] {
+        cmd(tmp.path(), args)
+            .assert()
+            .success()
+            .code(0)
+            .stdout(predicate::str::contains("push"));
+    }
+}

@@ -1,6 +1,6 @@
 use assert_cmd::Command;
 use globset::GlobSet;
-use ravelact::cache::{self, CacheMode};
+use ravelact::cache::{self, CacheState};
 use ravelact::ir;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -160,25 +160,27 @@ fn build_does_not_write_to_repo_root() {
     );
 }
 
-/// Same invariant under the `--no-cache` path: even when bypassing reuse, the
-/// rebuilt cache lands in the XDG state directory, never inside the repo.
+/// `--no-cache` bypasses the cache in both directions: an existing cache
+/// file is left byte-for-byte alone and the summary reports it as disabled.
 #[test]
-fn no_cache_does_not_write_to_repo_root() {
+fn no_cache_build_leaves_existing_cache_untouched() {
     let tmp = fresh_simple_fixture();
     let root = tmp.path();
 
-    run(root, &["--no-cache", "build"]).success();
-
+    run(root, &["build"]).success();
     let cache = test_cache_path(root);
+    std::fs::write(&cache, "sentinel").unwrap();
+
+    let assert = run(root, &["--no-cache", "build"]).success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).to_string();
     assert!(
-        cache.exists(),
-        "cache.json should exist under the test XDG state dir at {}",
-        cache.display(),
+        stdout.contains("cache             disabled\n"),
+        "--no-cache build must report the cache as disabled: {stdout}"
     );
-    assert!(
-        !cache.starts_with(root),
-        "cache path must live under XDG_STATE_HOME, not the repository root: {}",
-        cache.display(),
+    assert_eq!(
+        std::fs::read_to_string(&cache).unwrap(),
+        "sentinel",
+        "--no-cache must not rewrite the cache file"
     );
 }
 
@@ -202,25 +204,13 @@ fn incremental_cache_uses_cached_ir_when_valid() {
     let tmp = fresh_simple_fixture();
     let root = tmp.path();
 
-    let first = cache::load_or_build(
-        root,
-        CacheMode::Default,
-        &GlobSet::empty(),
-        test_state_dir(),
-    )
-    .unwrap();
+    let first = cache::load_or_build(root, &GlobSet::empty(), Some(test_state_dir())).unwrap();
     assert_eq!(first.stats.reparsed_workflows, 4);
     assert_eq!(first.stats.reparsed_actions, 2);
     assert_eq!(first.stats.reused_workflows, 0);
     assert_eq!(first.stats.reused_actions, 0);
 
-    let second = cache::load_or_build(
-        root,
-        CacheMode::Default,
-        &GlobSet::empty(),
-        test_state_dir(),
-    )
-    .unwrap();
+    let second = cache::load_or_build(root, &GlobSet::empty(), Some(test_state_dir())).unwrap();
     assert_eq!(second.stats.reparsed_workflows, 0);
     assert_eq!(second.stats.reparsed_actions, 0);
     assert_eq!(second.stats.reused_workflows, 4);
@@ -232,26 +222,14 @@ fn incremental_cache_reparses_only_edited_workflow() {
     let tmp = fresh_simple_fixture();
     let root = tmp.path();
 
-    cache::load_or_build(
-        root,
-        CacheMode::Default,
-        &GlobSet::empty(),
-        test_state_dir(),
-    )
-    .unwrap();
+    cache::load_or_build(root, &GlobSet::empty(), Some(test_state_dir())).unwrap();
     wait_for_mtime_tick();
 
     let workflow = root.join(".github/workflows/build.yml");
     let original = std::fs::read_to_string(&workflow).unwrap();
     std::fs::write(&workflow, format!("{original}\n# touched by test\n")).unwrap();
 
-    let refreshed = cache::load_or_build(
-        root,
-        CacheMode::Default,
-        &GlobSet::empty(),
-        test_state_dir(),
-    )
-    .unwrap();
+    let refreshed = cache::load_or_build(root, &GlobSet::empty(), Some(test_state_dir())).unwrap();
     assert_eq!(refreshed.stats.reparsed_workflows, 1);
     assert_eq!(refreshed.stats.reused_workflows, 3);
     assert_eq!(refreshed.stats.reparsed_actions, 0);
@@ -263,21 +241,10 @@ fn no_cache_forces_full_rebuild() {
     let tmp = fresh_simple_fixture();
     let root = tmp.path();
 
-    cache::load_or_build(
-        root,
-        CacheMode::Default,
-        &GlobSet::empty(),
-        test_state_dir(),
-    )
-    .unwrap();
+    cache::load_or_build(root, &GlobSet::empty(), Some(test_state_dir())).unwrap();
 
-    let rebuilt = cache::load_or_build(
-        root,
-        CacheMode::NoCache,
-        &GlobSet::empty(),
-        test_state_dir(),
-    )
-    .unwrap();
+    let rebuilt = cache::load_or_build(root, &GlobSet::empty(), None).unwrap();
+    assert_eq!(rebuilt.cache, CacheState::Disabled);
     assert_eq!(rebuilt.stats.reparsed_workflows, 4);
     assert_eq!(rebuilt.stats.reparsed_actions, 2);
     assert_eq!(rebuilt.stats.reused_workflows, 0);
@@ -294,22 +261,10 @@ fn incremental_cache_detects_deleted_action() {
     let tmp = fresh_simple_fixture();
     let root = tmp.path();
 
-    cache::load_or_build(
-        root,
-        CacheMode::Default,
-        &GlobSet::empty(),
-        test_state_dir(),
-    )
-    .unwrap();
+    cache::load_or_build(root, &GlobSet::empty(), Some(test_state_dir())).unwrap();
     std::fs::remove_file(root.join(".github/actions/setup/action.yml")).unwrap();
 
-    let refreshed = cache::load_or_build(
-        root,
-        CacheMode::Default,
-        &GlobSet::empty(),
-        test_state_dir(),
-    )
-    .unwrap();
+    let refreshed = cache::load_or_build(root, &GlobSet::empty(), Some(test_state_dir())).unwrap();
     assert_eq!(refreshed.stats.reparsed_workflows, 0);
     assert_eq!(refreshed.stats.reparsed_actions, 0);
     assert_eq!(refreshed.stats.reused_workflows, 4);
