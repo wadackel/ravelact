@@ -140,11 +140,12 @@ pub fn attach(ir: &Ir, finding: &Finding) -> Attachment {
 /// since a `uriBaseId` base may be a path from the machine that ran the
 /// scanner. With no match the path is returned as reported.
 pub fn resolve_path(ir: &Ir, location: &Location) -> PathBuf {
-    let primary = if location.path.is_absolute() {
-        strip_root(&ir.root, &location.path).unwrap_or_else(|| location.path.clone())
-    } else {
-        location.path.clone()
-    };
+    let inside_root = location
+        .path
+        .is_absolute()
+        .then(|| strip_root(&ir.root, &location.path))
+        .flatten();
+    let primary = inside_root.clone().unwrap_or_else(|| location.path.clone());
     let resolves = |p: &Path| {
         !matches!(
             classify_input(ir, &p.to_string_lossy()),
@@ -154,8 +155,10 @@ pub fn resolve_path(ir: &Ir, location: &Location) -> PathBuf {
     if resolves(&primary) {
         return primary;
     }
+    // A path inside the repository that names no node stays unresolved: the
+    // base is this checkout's, so the unbased `uri` would name another file.
     match &location.unbased_path {
-        Some(unbased) if resolves(unbased) => unbased.clone(),
+        Some(unbased) if inside_root.is_none() && resolves(unbased) => unbased.clone(),
         _ => primary,
     }
 }

@@ -189,3 +189,14 @@ fn absolute_report_paths_are_shown_repo_relative() {
         ".github/workflows/plain.yaml"
     );
 }
+
+#[test]
+fn base_inside_the_repository_does_not_fall_back_to_the_unbased_uri() {
+    let repo = Repo::new();
+    let mut sarif = run_with(vec![result_at(
+        json!({ "uri": ".github/workflows/plain.yaml", "uriBaseId": "SUB" }),
+    )]);
+    sarif["runs"][0]["originalUriBaseIds"] =
+        json!({ "SUB": { "uri": format!("file://{}/vendor/x/", repo.root()) } });
+    assert!(repo.findings(&sarif).is_empty());
+}

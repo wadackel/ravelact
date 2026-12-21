@@ -29,8 +29,10 @@ pub(in crate::cli) fn load_enriched(ir: &Ir, paths: &[PathBuf]) -> Result<Vec<En
     for path in paths {
         for mut finding in read_findings(path)? {
             // Show the repo-relative path even when the report used an
-            // absolute one.
+            // absolute one. Resolution is settled here, so `attach` must not
+            // retry the unbased `uri`.
             finding.location.path = resolve_path(ir, &finding.location);
+            finding.location.unbased_path = None;
             let attachment = attach(ir, &finding);
             out.push(enrich(ir, finding, attachment));
         }
