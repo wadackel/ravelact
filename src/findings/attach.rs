@@ -3,11 +3,13 @@
 //!
 //! This is the core of the overlay's trustworthiness. The IR only carries a
 //! best-effort start line per workflow / job / step / action (no end line or
-//! column), so resolution degrades gracefully:
+//! column) plus the last line of a workflow's `jobs:` block, so resolution
+//! degrades gracefully:
 //!
 //! - **[`Confidence::Exact`]** — the file path matched an IR node and either the
-//!   finding is file/header level (no line, or a line before any job/step), or
-//!   its start line equals a job/step start line exactly.
+//!   finding is file/header level (no line, a line before any job/step, or a
+//!   line after the `jobs:` block), or its start line equals a job/step start
+//!   line exactly.
 //! - **[`Confidence::Heuristic`]** — the line fell between anchors and was tied
 //!   to the nearest preceding job/step start line (e.g. a `uses:` line a couple
 //!   of rows below its step's mapping start).
@@ -100,7 +102,7 @@ pub fn attach(ir: &Ir, finding: &Finding) -> Attachment {
                 .find(|w| w.id == id)
                 .expect("classify_input returned a workflow id present in the IR");
             let anchors = workflow_anchors(wf);
-            let (sub_anchor, confidence, reason) = resolve(&anchors, line);
+            let (sub_anchor, confidence, reason) = resolve(&anchors, line, wf.jobs_end_line);
             Attachment {
                 node: NodeRef::Workflow { id },
                 sub_anchor,
@@ -115,7 +117,7 @@ pub fn attach(ir: &Ir, finding: &Finding) -> Attachment {
                 .find(|a| a.id == id)
                 .expect("classify_input returned an action id present in the IR");
             let anchors = action_anchors(act);
-            let (sub_anchor, confidence, reason) = resolve(&anchors, line);
+            let (sub_anchor, confidence, reason) = resolve(&anchors, line, None);
             Attachment {
                 node: NodeRef::Action { id },
                 sub_anchor,
@@ -220,14 +222,21 @@ fn action_anchors(act: &LocalAction) -> Vec<Anchor> {
         .collect()
 }
 
-/// Pure resolution: given a node's anchors and the finding's start line,
-/// pick the sub-anchor + confidence.
+/// Pure resolution: given a node's anchors, the finding's start line, and the
+/// last line of the workflow's `jobs:` block (`None` for an action), pick the
+/// sub-anchor + confidence.
 ///
 /// - no line, or line before every anchor -> whole file, Exact (header level)
+/// - line after the `jobs:` block -> whole file, Exact (a top-level key written
+///   below `jobs:`)
 /// - line equals an anchor's start line -> that anchor, Exact (step preferred
 ///   over job on a tie)
 /// - otherwise -> nearest preceding anchor, Heuristic
-fn resolve(anchors: &[Anchor], line: Option<usize>) -> (SubAnchor, Confidence, String) {
+fn resolve(
+    anchors: &[Anchor],
+    line: Option<usize>,
+    jobs_end_line: Option<usize>,
+) -> (SubAnchor, Confidence, String) {
     let Some(line) = line else {
         return (
             SubAnchor::WorkflowFile,
@@ -235,6 +244,14 @@ fn resolve(anchors: &[Anchor], line: Option<usize>) -> (SubAnchor, Confidence, S
             "file-level (finding carried no line)".to_string(),
         );
     };
+
+    if let Some(end) = jobs_end_line.filter(|end| line > *end) {
+        return (
+            SubAnchor::WorkflowFile,
+            Confidence::Exact,
+            format!("file level (line {line} follows the jobs block, which ends at line {end})"),
+        );
+    }
 
     // Exact line match. Prefer the deepest anchor (step over job) when several
     // share a line.
@@ -321,7 +338,7 @@ mod tests {
 
     #[test]
     fn no_line_is_file_level_exact() {
-        let (sub, conf, _) = resolve(&ci_anchors(), None);
+        let (sub, conf, _) = resolve(&ci_anchors(), None, None);
         assert_eq!(sub, SubAnchor::WorkflowFile);
         assert_eq!(conf, Confidence::Exact);
     }
@@ -329,7 +346,7 @@ mod tests {
     #[test]
     fn line_before_any_anchor_is_file_level_exact() {
         // e.g. dangerous-triggers on `on:` (line 2) or permissions header.
-        let (sub, conf, _) = resolve(&ci_anchors(), Some(2));
+        let (sub, conf, _) = resolve(&ci_anchors(), Some(2), None);
         assert_eq!(sub, SubAnchor::WorkflowFile);
         assert_eq!(conf, Confidence::Exact);
     }
@@ -337,7 +354,7 @@ mod tests {
     #[test]
     fn exact_step_start_line_is_exact() {
         // artipacked reported at the step's mapping start (line 11).
-        let (sub, conf, _) = resolve(&ci_anchors(), Some(11));
+        let (sub, conf, _) = resolve(&ci_anchors(), Some(11), None);
         assert_eq!(
             sub,
             SubAnchor::Step {
@@ -350,7 +367,7 @@ mod tests {
 
     #[test]
     fn exact_job_start_line_is_exact() {
-        let (sub, conf, _) = resolve(&ci_anchors(), Some(8));
+        let (sub, conf, _) = resolve(&ci_anchors(), Some(8), None);
         assert_eq!(
             sub,
             SubAnchor::Job {
@@ -363,7 +380,7 @@ mod tests {
     #[test]
     fn uses_line_resolves_to_nearest_preceding_step_heuristic() {
         // unpinned-uses on the `uses:` line (12) -> Checkout step (start 11).
-        let (sub, conf, _) = resolve(&ci_anchors(), Some(12));
+        let (sub, conf, _) = resolve(&ci_anchors(), Some(12), None);
         assert_eq!(
             sub,
             SubAnchor::Step {
@@ -374,7 +391,7 @@ mod tests {
         assert_eq!(conf, Confidence::Heuristic);
 
         // unpinned-uses at line 16 -> third-party step (start 15).
-        let (sub, conf, _) = resolve(&ci_anchors(), Some(16));
+        let (sub, conf, _) = resolve(&ci_anchors(), Some(16), None);
         assert_eq!(
             sub,
             SubAnchor::Step {
@@ -388,7 +405,7 @@ mod tests {
     #[test]
     fn line_inside_job_before_first_step_is_nearest_job_heuristic() {
         // line 9 (runs-on) sits between job start (8) and first step (11).
-        let (sub, conf, _) = resolve(&ci_anchors(), Some(9));
+        let (sub, conf, _) = resolve(&ci_anchors(), Some(9), None);
         assert_eq!(
             sub,
             SubAnchor::Job {
@@ -401,7 +418,7 @@ mod tests {
     #[test]
     fn step_preferred_over_job_on_exact_line_tie() {
         let anchors = vec![job_anchor(10, "j"), step_anchor(10, "j", 0)];
-        let (sub, conf, _) = resolve(&anchors, Some(10));
+        let (sub, conf, _) = resolve(&anchors, Some(10), None);
         assert_eq!(
             sub,
             SubAnchor::Step {
@@ -413,8 +430,30 @@ mod tests {
     }
 
     #[test]
+    fn line_after_jobs_block_is_file_level_exact() {
+        // `env:` written below the last job: the block ends at line 16.
+        let (sub, conf, reason) = resolve(&ci_anchors(), Some(17), Some(16));
+        assert_eq!(sub, SubAnchor::WorkflowFile);
+        assert_eq!(conf, Confidence::Exact);
+        assert!(reason.contains("follows the jobs block"), "{reason}");
+    }
+
+    #[test]
+    fn last_line_of_jobs_block_stays_on_nearest_anchor() {
+        let (sub, conf, _) = resolve(&ci_anchors(), Some(16), Some(16));
+        assert_eq!(
+            sub,
+            SubAnchor::Step {
+                job: Some(JobId("build".to_string())),
+                index: 2
+            }
+        );
+        assert_eq!(conf, Confidence::Heuristic);
+    }
+
+    #[test]
     fn empty_anchors_resolves_to_file_level() {
-        let (sub, conf, _) = resolve(&[], Some(42));
+        let (sub, conf, _) = resolve(&[], Some(42), None);
         assert_eq!(sub, SubAnchor::WorkflowFile);
         assert_eq!(conf, Confidence::Exact);
     }

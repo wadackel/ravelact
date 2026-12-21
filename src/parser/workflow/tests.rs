@@ -2566,3 +2566,33 @@ jobs:
         vec![Some(10), Some(13), Some(14), Some(16), Some(18), None]
     );
 }
+
+fn jobs_end_line_of(yaml: &str) -> Option<usize> {
+    let dir = tempdir().unwrap();
+    let path = write_workflow(dir.path(), ".github/workflows/w.yaml", yaml);
+    parse_workflow(&path, dir.path()).unwrap().0.jobs_end_line
+}
+
+#[test]
+fn jobs_end_line_stops_before_a_key_written_below_jobs() {
+    let yaml =
+        "name: p\non: push\njobs:\n  a:\n    steps:\n      - run: echo a\n\n# note\nenv:\n  X: 1\n";
+    assert_eq!(jobs_end_line_of(yaml), Some(8));
+}
+
+#[test]
+fn jobs_end_line_is_the_last_line_when_jobs_ends_the_file() {
+    let yaml = "name: p\non: push\njobs:\n  a:\n    steps:\n      - run: echo a\n";
+    assert_eq!(jobs_end_line_of(yaml), Some(6));
+}
+
+#[test]
+fn jobs_end_line_of_a_flow_mapping_is_its_closing_line() {
+    let yaml = "on: push\njobs: {a: {steps: [{run: x}]}}\nenv:\n  X: 1\n";
+    assert_eq!(jobs_end_line_of(yaml), Some(2));
+}
+
+#[test]
+fn jobs_end_line_is_none_without_a_jobs_mapping() {
+    assert_eq!(jobs_end_line_of("on: push\nenv:\n  X: 1\n"), None);
+}

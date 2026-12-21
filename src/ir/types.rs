@@ -185,6 +185,12 @@ pub struct Workflow {
     pub run_name: Option<String>,
     pub triggers: Vec<TriggerSpec>,
     pub jobs: Vec<Job>,
+    /// 1-based last line of the `jobs:` block, so a line after it (a top-level
+    /// key written below `jobs:`) is known to lie outside every job. `None`
+    /// when the workflow has no `jobs:` mapping. Additive field — older
+    /// caches load fine via `#[serde(default)]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs_end_line: Option<usize>,
     pub permissions: Option<Permissions>,
     /// Workflow-level `defaults:` (shell / working-directory for all `run:` steps).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1461,6 +1467,7 @@ mod tests {
             env: BTreeMap::new(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let inputs = wf.inputs().expect("workflow_call trigger has Some inputs");
         assert_eq!(inputs.len(), 1);
@@ -1486,6 +1493,7 @@ mod tests {
             env: BTreeMap::new(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         assert_eq!(wf.inputs(), None);
         assert_eq!(wf.outputs(), None);
@@ -1511,6 +1519,7 @@ mod tests {
             env: BTreeMap::new(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         assert_eq!(wf.inputs(), Some(&[][..]));
         assert_eq!(wf.outputs(), Some(&[][..]));

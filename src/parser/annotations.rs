@@ -566,6 +566,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         }
     }
 

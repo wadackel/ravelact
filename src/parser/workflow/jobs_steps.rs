@@ -37,6 +37,25 @@ pub(super) fn parse_jobs(
     out
 }
 
+/// 1-based last line of the `jobs:` mapping. saphyr ends a block mapping where
+/// the next token starts (column 0 of the following key, or past the last line
+/// at end of file), so a block's last line is the one before; a flow mapping
+/// ends on the line of its closing brace, except a brace alone at column 0,
+/// which reads as a block end and stops one line short.
+pub(super) fn jobs_end_line(value: Option<&MarkedYaml<'_>>) -> Option<usize> {
+    let node = value?;
+    if !matches!(node.data, YamlData::Mapping(_)) {
+        return None;
+    }
+    let end = node.span.end;
+    let last = if end.col() == 0 {
+        end.line().saturating_sub(1)
+    } else {
+        end.line()
+    };
+    Some(last.max(node.span.start.line()))
+}
+
 fn parse_job(
     id: &str,
     value: &MarkedYaml<'_>,

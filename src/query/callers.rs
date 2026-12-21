@@ -279,6 +279,7 @@ mod tests {
                     env: Default::default(),
                     concurrency: None,
                     annotations: Vec::new(),
+                    jobs_end_line: None,
                 },
                 Workflow {
                     id: build_id.clone(),
@@ -295,6 +296,7 @@ mod tests {
                     env: Default::default(),
                     concurrency: None,
                     annotations: Vec::new(),
+                    jobs_end_line: None,
                 },
             ],
             actions: vec![LocalAction {
@@ -413,6 +415,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let target_wf = Workflow {
             id: target_id.clone(),
@@ -429,6 +432,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let ir = Ir {
             schema_version: 1,
@@ -523,6 +527,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let ir = Ir {
             schema_version: 1,
@@ -620,6 +625,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         }
     }
 
@@ -642,6 +648,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let ir = Ir {
             schema_version: 1,
