@@ -1272,8 +1272,8 @@ export const BrowseService: GenService<{
    * GitHub provenance of the local repository (host/owner/repo/ref). Returns
    * NotFound when the browse root is not a git repository, lacks an `origin`
    * remote, its `origin` uses an unsupported scheme (e.g. `git://`,
-   * `file://`), or it has neither a branch nor a HEAD SHA. The host is not
-   * checked.
+   * `file://`) or a path that is not `owner/repo`, or it has neither a
+   * branch nor a HEAD SHA. The host is not checked.
    *
    * @generated from rpc ravelact.browse.v1.BrowseService.GetRepo
    */
