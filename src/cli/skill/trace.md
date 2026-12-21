@@ -28,7 +28,7 @@ Rendering:
 - `--format markdown` — `### Trace` heading plus the trace rows as a Markdown table.
 - `--ascii` — fall back to ASCII border characters in the tree view.
 - `--findings <PATH>` / `--show-findings` / `--show-priority` — overlay external
-  SARIF findings scoped to the reachable nodes (see `ravelact skill findings`).
+  SARIF findings scoped to the reachable nodes (see `ravelact skill get findings`).
 
 ```sh
 ravelact trace push

@@ -56,7 +56,7 @@ Other:
   browse       Launch local server and render the workflow graph in a browser
   build        Build IR and persist to ${XDG_STATE_HOME}/ravelact/repo-<sha8>/cache.json
   completion   Generate shell completion setup snippet (bash / zsh / fish)
-  skill        Print agent-facing usage guidance (overview, or one topic)
+  skill        Print agent-facing usage guidance (`list`, `get <name>...`)
   help         Print this message or the help of the given subcommand(s)
 
 Run `ravelact <COMMAND> --help` for details on a single command.
@@ -356,13 +356,14 @@ pub enum Command {
 
     /// Print agent-facing usage guidance embedded in this binary.
     ///
-    /// Without a topic, prints the overview (conventions, global flags,
-    /// output formats, exit codes) and the list of topics. With a topic,
-    /// prints that command's or guide's page. The published AgentSkill
-    /// defers to this command so its content always matches the binary.
+    /// `list` prints the page names; `get <name>...` prints the named
+    /// pages. Start with `get overview` (conventions, global flags, output
+    /// formats, exit codes, and the page list), then `get` the page of each
+    /// command you plan to run. The published AgentSkill defers to this
+    /// command so its content always matches the binary.
     Skill {
-        /// Topic to print. Omit for the overview and the topic list.
-        topic: Option<skill::Topic>,
+        #[command(subcommand)]
+        action: skill::Action,
     },
 
     /// Launch a local HTTP server and render the workflow graph in a
@@ -568,8 +569,8 @@ impl Cli {
             )
             .map(|_| 0),
             Command::Completion { shell } => cmd_completion(shell).map(|_| 0),
-            Command::Skill { topic } => {
-                skill::run(*topic);
+            Command::Skill { action } => {
+                skill::run(action);
                 Ok(0)
             }
             Command::Browse {
@@ -1575,9 +1576,9 @@ mod tests {
             .map(|c| c.get_name().to_string())
             .filter(|name| name != "skill")
             .collect();
-        let topics: BTreeSet<String> = skill::Topic::value_variants()
+        let topics: BTreeSet<String> = skill::Page::value_variants()
             .iter()
-            .filter(|t| !t.is_guide())
+            .filter(|t| t.kind() == skill::PageKind::Command)
             .filter_map(|t| t.to_possible_value())
             .map(|v| v.get_name().to_string())
             .collect();

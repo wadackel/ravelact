@@ -14,7 +14,7 @@ dense — e.g., visualizing which external actions a `push` event reaches.
   `tests/fixtures/**` (default: excluded to keep the dogfood view focused
   on production workflows).
 - `--findings <PATH>` — overlay external SARIF findings in the UI (see
-  `ravelact skill findings`).
+  `ravelact skill get findings`).
 - The API is ConnectRPC: `POST /ravelact.browse.v1.BrowseService/<RpcName>`
   with a JSON or protobuf body (there are no `/api/*` routes).
   `BrowseService/GetRepo` returns 200 with `{host, owner, repo, ref}` when

@@ -14,7 +14,7 @@ are shared nodes; edges follow `uses` / `workflow_call` / `workflow_run`.
   Summary.
 - `--findings <PATH> --highlight findings` — annotate node labels with
   finding-count badges and color nodes by severity; `--show-priority` bases the
-  counts on graph priority (see `ravelact skill findings`).
+  counts on graph priority (see `ravelact skill get findings`).
 - Use `dump` for IR JSON.
 
 ```sh
