@@ -132,7 +132,7 @@ selection), so the visual state always matches the panel state.
 SPA at two scales — the host repo (~16 nodes) and a synthetic 300-workflow
 estate it generates in a TempDir. It captures initial load time, drag FPS,
 post-pan settle time, tap → highlight latency p50/p95 across 20 distinct
-nodes, `/api/graph` payload bytes, and a coarse JS heap snapshot. Output
+nodes, `GetGraph` response bytes, and a coarse JS heap snapshot. Output
 lands in `.wadackel/qa/<timestamp>_browse-perf-300/` (recording, screenshots,
 `report.md`), which is git-ignored by the user's global rules.
 
@@ -159,7 +159,9 @@ synthetic-300 delta is portable):
 - initial load (timeOrigin → first ready): ~265 ms / ~465 ms
 - drag FPS (texture path, `cy.panBy` 3 s sample): ~60 / ~60
 - highlight latency p95 across 20 distinct nodes: ~1 ms / ~3 ms
-- /api/graph payload: ~8.7 KB / ~100 KB
+- GetGraph response (binary protobuf body, as the SPA fetches it; measured
+  December 2026, the earlier figure was for the removed `/api/graph`):
+  ~5.4 KB / ~68.6 KB
 - coarse JS heap initial: ~7 MB / ~13 MB
 
 All four guidance thresholds (load < 5 s, p95 highlight < 200 ms, drag
