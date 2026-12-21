@@ -217,8 +217,9 @@ pub enum Command {
     /// kinds: reusable workflows / local actions (composite / JavaScript /
     /// Docker) that nothing references, declared inputs that the callee body
     /// never references, and declared outputs that no caller consumes via
-    /// `needs.<job>.outputs.<X>` / `steps.<id>.outputs.<X>`. Exit code is
-    /// always 0 (informational).
+    /// `needs.<job>.outputs.<X>` / `steps.<id>.outputs.<X>` (or forwards
+    /// through `jobs.<job>.outputs.<X>`). Exit code is always 0
+    /// (informational).
     Orphans {
         /// Output format. `text` (default) renders one orphan per line per
         /// kind (`local-action-<kind>` rows for actions); `json` emits an

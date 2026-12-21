@@ -21,9 +21,12 @@ pub struct OrphanResult {
     pub unreferenced_inputs: Vec<(String, String)>,
     /// `(callee_id, output_name)` for declared outputs that no caller
     /// references via `needs.<job>.outputs.<X>` (workflow callees) or
-    /// `steps.<id>.outputs.<X>` (composite callees). Only callees that have
-    /// at least one local callsite are scanned. Index (`outputs['X']`),
-    /// filter (`needs.*.outputs.X`) and whole-object reads count too.
+    /// `steps.<id>.outputs.<X>` in the callsite's own job (composite
+    /// callees). A workflow callee's output also counts when the caller
+    /// forwards it through `jobs.<job>.outputs.<X>` in its own
+    /// `on.workflow_call.outputs`. Only callees that have at least one local
+    /// callsite are scanned. Index (`outputs['X']`), filter
+    /// (`needs.*.outputs.X`) and whole-object reads count too.
     pub unused_outputs: Vec<(String, String)>,
 }
 
@@ -145,6 +148,20 @@ pub fn orphans(ir: &Ir) -> OrphanResult {
             )
         })
         .collect();
+    // `steps.<id>` reads the steps of the job that holds them, so a composite
+    // callsite is matched against its own job's expressions only.
+    let job_refs: BTreeMap<(&str, &str), ExpressionRefs> = ir
+        .workflows
+        .iter()
+        .flat_map(|w| {
+            w.jobs.iter().map(move |j| {
+                (
+                    (w.id.0.as_str(), j.id.0.as_str()),
+                    scan_expressions(&collect_job_expressions(j)),
+                )
+            })
+        })
+        .collect();
     let no_refs = ExpressionRefs::default();
 
     let mut unreferenced_inputs: Vec<(String, String)> = Vec::new();
@@ -197,7 +214,7 @@ pub fn orphans(ir: &Ir) -> OrphanResult {
         unused_outputs.extend(detect_unused_composite_outputs(
             callee,
             &callsites,
-            &workflow_refs,
+            &job_refs,
             &composite_refs,
         ));
     }
@@ -234,10 +251,16 @@ enum NodeRef {
 pub(crate) fn collect_workflow_expressions(wf: &Workflow) -> Vec<String> {
     let mut out = wf.expressions.clone();
     for job in &wf.jobs {
-        out.extend(job.expressions.iter().cloned());
-        for step in &job.steps {
-            out.extend(step.expressions.iter().cloned());
-        }
+        out.extend(collect_job_expressions(job));
+    }
+    out
+}
+
+/// Every expression body in one job: its own fields and each of its steps.
+fn collect_job_expressions(job: &Job) -> Vec<String> {
+    let mut out = job.expressions.clone();
+    for step in &job.steps {
+        out.extend(step.expressions.iter().cloned());
     }
     out
 }
@@ -282,13 +305,16 @@ impl Key {
     }
 }
 
-/// What a set of expressions reads from the `inputs`, `needs` and `steps`
-/// contexts.
+/// What a set of expressions reads from the `inputs`, `needs`, `jobs` and
+/// `steps` contexts.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ExpressionRefs {
     pub(crate) inputs: BTreeSet<Key>,
     /// `(job, output)` read through `needs.<job>.outputs.<output>`.
     pub(crate) needs_outputs: BTreeSet<(Key, Key)>,
+    /// `(job, output)` read through `jobs.<job>.outputs.<output>`, which only
+    /// `on.workflow_call.outputs.<id>.value` can do.
+    pub(crate) jobs_outputs: BTreeSet<(Key, Key)>,
     /// `(step id, output)` read through `steps.<id>.outputs.<output>`.
     pub(crate) steps_outputs: BTreeSet<(Key, Key)>,
 }
@@ -300,6 +326,12 @@ impl ExpressionRefs {
 
     pub(crate) fn reads_needs_output(&self, job: &str, output: &str) -> bool {
         self.needs_outputs
+            .iter()
+            .any(|(j, o)| j.matches(job) && o.matches(output))
+    }
+
+    pub(crate) fn reads_job_output(&self, job: &str, output: &str) -> bool {
+        self.jobs_outputs
             .iter()
             .any(|(j, o)| j.matches(job) && o.matches(output))
     }
@@ -321,6 +353,8 @@ pub(crate) fn scan_expressions(exprs: &[String]) -> ExpressionRefs {
             refs.inputs.insert(Key::of(access.path.first()));
         } else if root.eq_ignore_ascii_case("needs") {
             refs.needs_outputs.extend(output_read(&access.path));
+        } else if root.eq_ignore_ascii_case("jobs") {
+            refs.jobs_outputs.extend(output_read(&access.path));
         } else if root.eq_ignore_ascii_case("steps") {
             refs.steps_outputs.extend(output_read(&access.path));
         }
@@ -328,7 +362,7 @@ pub(crate) fn scan_expressions(exprs: &[String]) -> ExpressionRefs {
     refs
 }
 
-/// The `(owner, output)` an access below `needs` or `steps` reads, where the
+/// The `(owner, output)` an access below `needs`, `jobs` or `steps` reads, where the
 /// path is `<owner>.outputs.<output>`. A path that stops early or goes through
 /// a dynamic index or a filter reads every output there (`toJSON(needs.c)`);
 /// one that leaves through another property (`needs.c.result`) reads none.
@@ -365,7 +399,8 @@ pub(crate) struct WorkflowCallsite {
 
 pub(crate) struct CompositeCallsite {
     pub(crate) caller: String,
-    pub(crate) caller_is_workflow: bool,
+    /// The job holding the step; `None` when the caller is a composite action.
+    pub(crate) caller_job: Option<String>,
     pub(crate) step_id: Option<String>,
 }
 
@@ -397,7 +432,7 @@ pub(crate) fn collect_composite_callsites(ir: &Ir, callee_id: &str) -> Vec<Compo
                     if action_id.0 == callee_id {
                         out.push(CompositeCallsite {
                             caller: wf.id.0.clone(),
-                            caller_is_workflow: true,
+                            caller_job: Some(job.id.0.clone()),
                             step_id: step.id.as_ref().map(|s| s.0.clone()),
                         });
                     }
@@ -411,7 +446,7 @@ pub(crate) fn collect_composite_callsites(ir: &Ir, callee_id: &str) -> Vec<Compo
                 if action_id.0 == callee_id {
                     out.push(CompositeCallsite {
                         caller: comp.id.0.clone(),
-                        caller_is_workflow: false,
+                        caller_job: None,
                         step_id: step.id.as_ref().map(|s| s.0.clone()),
                     });
                 }
@@ -422,7 +457,9 @@ pub(crate) fn collect_composite_callsites(ir: &Ir, callee_id: &str) -> Vec<Compo
 }
 
 /// Detect declared workflow outputs that no caller references via
-/// `needs.<job>.outputs.<X>`. Returns `Vec<(callee_id, output_name)>`.
+/// `needs.<job>.outputs.<X>`, or forwards through its own
+/// `on.workflow_call.outputs.<id>.value: ${{ jobs.<job>.outputs.<X> }}`.
+/// Returns `Vec<(callee_id, output_name)>`.
 pub(crate) fn detect_unused_workflow_outputs(
     callee: &Workflow,
     outputs: &[OutputDecl],
@@ -433,9 +470,10 @@ pub(crate) fn detect_unused_workflow_outputs(
         .iter()
         .filter(|output| {
             !callsites.iter().any(|cs| {
-                workflow_refs
-                    .get(cs.caller.as_str())
-                    .is_some_and(|refs| refs.reads_needs_output(&cs.caller_job, &output.name))
+                workflow_refs.get(cs.caller.as_str()).is_some_and(|refs| {
+                    refs.reads_needs_output(&cs.caller_job, &output.name)
+                        || refs.reads_job_output(&cs.caller_job, &output.name)
+                })
             })
         })
         .map(|output| (callee.id.0.clone(), output.name.clone()))
@@ -445,11 +483,12 @@ pub(crate) fn detect_unused_workflow_outputs(
 /// Detect declared composite outputs that no caller references via
 /// `steps.<id>.outputs.<X>`. Returns `Vec<(callee_id, output_name)>`.
 /// A callsite step without an `id:` can only be read through an access that
-/// reads every step (`steps.*.outputs.x`, `steps[var]`).
+/// reads every step (`steps.*.outputs.x`, `steps[var]`). A step id only
+/// resolves within its own job, so a workflow caller is read per job.
 pub(crate) fn detect_unused_composite_outputs(
     callee: &LocalAction,
     callsites: &[CompositeCallsite],
-    workflow_refs: &BTreeMap<&str, ExpressionRefs>,
+    job_refs: &BTreeMap<(&str, &str), ExpressionRefs>,
     composite_refs: &BTreeMap<&str, ExpressionRefs>,
 ) -> Vec<(String, String)> {
     callee
@@ -457,10 +496,9 @@ pub(crate) fn detect_unused_composite_outputs(
         .iter()
         .filter(|output| {
             !callsites.iter().any(|cs| {
-                let refs = if cs.caller_is_workflow {
-                    workflow_refs.get(cs.caller.as_str())
-                } else {
-                    composite_refs.get(cs.caller.as_str())
+                let refs = match &cs.caller_job {
+                    Some(job) => job_refs.get(&(cs.caller.as_str(), job.as_str())),
+                    None => composite_refs.get(cs.caller.as_str()),
                 };
                 refs.is_some_and(|refs| match &cs.step_id {
                     Some(id) => refs.reads_step_output(id, &output.name),
@@ -474,6 +512,7 @@ pub(crate) fn detect_unused_composite_outputs(
         .map(|output| (callee.id.0.clone(), output.name.clone()))
         .collect()
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1275,6 +1314,128 @@ jobs:
 ";
         let result = orphans_of_estate(&[
             (".github/workflows/callee.yaml", CALLEE_WITH_FOUR_OUTPUTS),
+            (".github/workflows/entry.yaml", entry),
+        ]);
+        assert!(
+            result.unused_outputs.is_empty(),
+            "{:?}",
+            result.unused_outputs
+        );
+    }
+
+    #[test]
+    fn orphans_counts_output_forwarded_through_jobs_context() {
+        let inner = "on:
+  workflow_call:
+    outputs:
+      passed: {value: '${{ jobs.a.outputs.x }}'}
+      direct: {value: '${{ jobs.a.outputs.x }}'}
+      by_index: {value: '${{ jobs.a.outputs.x }}'}
+      dropped: {value: '${{ jobs.a.outputs.x }}'}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    outputs: {x: '1'}
+    steps: [{run: echo}]
+";
+        let outer = "on:
+  workflow_call:
+    outputs:
+      o: {value: '${{ jobs.c.outputs.passed }}'}
+      p: {value: \"${{ jobs.c.outputs['by_index'] }}\"}
+      q: {value: '${{ jobs.other.outputs.dropped }}'}
+jobs:
+  c:
+    uses: ./.github/workflows/inner.yaml
+  d:
+    needs: c
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ needs.c.outputs.direct }}
+";
+        let entry = "on: push
+jobs:
+  m:
+    uses: ./.github/workflows/outer.yaml
+  n:
+    needs: m
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ needs.m.outputs.o }} ${{ needs.m.outputs.p }} ${{ needs.m.outputs.q }}
+";
+        let result = orphans_of_estate(&[
+            (".github/workflows/inner.yaml", inner),
+            (".github/workflows/outer.yaml", outer),
+            (".github/workflows/entry.yaml", entry),
+        ]);
+        assert_eq!(
+            result.unused_outputs,
+            pairs(".github/workflows/inner.yaml", &["dropped"])
+        );
+    }
+
+    #[test]
+    fn orphans_reads_step_outputs_of_a_composite_within_its_own_job() {
+        let comp = "name: comp
+outputs:
+  never_read: {description: d, value: '${{ steps.s.outputs.v }}'}
+  read_here: {description: d, value: '${{ steps.s.outputs.v }}'}
+runs:
+  using: composite
+  steps:
+    - id: s
+      shell: bash
+      run: echo
+";
+        let entry = "on: push
+jobs:
+  one:
+    runs-on: ubuntu-latest
+    steps:
+      - id: k
+        uses: ./.github/actions/comp
+      - run: echo ${{ steps.k.outputs.read_here }}
+  two:
+    runs-on: ubuntu-latest
+    steps:
+      - id: k
+        run: echo
+      - run: echo ${{ steps.k.outputs.never_read }}
+";
+        let result = orphans_of_estate(&[
+            (".github/actions/comp/action.yaml", comp),
+            (".github/workflows/entry.yaml", entry),
+        ]);
+        assert_eq!(
+            result.unused_outputs,
+            pairs(".github/actions/comp", &["never_read"])
+        );
+    }
+
+    #[test]
+    fn orphans_reads_composite_output_through_job_outputs() {
+        let comp = "name: comp
+outputs:
+  via_job: {description: d, value: '${{ steps.s.outputs.v }}'}
+runs:
+  using: composite
+  steps:
+    - id: s
+      shell: bash
+      run: echo
+";
+        let entry = "on: push
+jobs:
+  one:
+    runs-on: ubuntu-latest
+    outputs:
+      r: ${{ steps.k.outputs.via_job }}
+    steps:
+      - id: k
+        uses: ./.github/actions/comp
+";
+        let result = orphans_of_estate(&[
+            (".github/actions/comp/action.yaml", comp),
             (".github/workflows/entry.yaml", entry),
         ]);
         assert!(
