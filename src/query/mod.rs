@@ -441,6 +441,7 @@ mod wiring_tests {
                 env: Default::default(),
                 concurrency: None,
                 annotations: Vec::new(),
+                jobs_end_line: None,
             }],
             actions: vec![],
             external_actions: vec![],
@@ -741,6 +742,7 @@ mod wiring_tests {
                 env: Default::default(),
                 concurrency: None,
                 annotations: vec![],
+                jobs_end_line: None,
             }],
             actions: vec![],
             external_actions: vec![],
@@ -782,6 +784,7 @@ mod wiring_tests {
                     env: Default::default(),
                     concurrency: None,
                     annotations: vec![],
+                    jobs_end_line: None,
                 },
                 Workflow {
                     id: WorkflowId(".github/workflows/consumer.yml".into()),
@@ -807,6 +810,7 @@ mod wiring_tests {
                     env: Default::default(),
                     concurrency: None,
                     annotations: vec![],
+                    jobs_end_line: None,
                 },
             ],
             actions: vec![],
@@ -847,6 +851,7 @@ mod wiring_tests {
                     env: Default::default(),
                     concurrency: None,
                     annotations: vec![],
+                    jobs_end_line: None,
                 },
                 Workflow {
                     id: WorkflowId(".github/workflows/consumer.yml".into()),
@@ -872,6 +877,7 @@ mod wiring_tests {
                     env: Default::default(),
                     concurrency: None,
                     annotations: vec![],
+                    jobs_end_line: None,
                 },
             ],
             actions: vec![],
@@ -906,6 +912,7 @@ mod wiring_tests {
             env: Default::default(),
             concurrency: None,
             annotations: vec![],
+            jobs_end_line: None,
         }
     }
 

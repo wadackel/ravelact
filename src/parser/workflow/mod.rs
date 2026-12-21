@@ -23,7 +23,7 @@ pub(crate) use triggers::{parse_input_decls, parse_output_decls};
 use helpers::{
     parse_concurrency, parse_defaults, parse_permissions, parse_string_map, rel_id, string_field,
 };
-use jobs_steps::parse_jobs;
+use jobs_steps::{jobs_end_line, parse_jobs};
 use triggers::parse_on;
 
 /// The workflow file holds no YAML document: it is empty or every line is a
@@ -68,6 +68,7 @@ pub fn parse_workflow(path: &Path, root: &Path) -> Result<(Workflow, Vec<ParseDi
     let mut diagnostics: Vec<ParseDiagnostic> = Vec::new();
     let permissions = parse_permissions(get_field(&doc, "permissions"), &mut diagnostics, path);
     let jobs = parse_jobs(get_field(&doc, "jobs"), &id, &mut diagnostics, path);
+    let jobs_end_line = jobs_end_line(get_field(&doc, "jobs"));
 
     let triggers = parse_on(get_field(&doc, "on"), path, &mut diagnostics);
 
@@ -78,6 +79,7 @@ pub fn parse_workflow(path: &Path, root: &Path) -> Result<(Workflow, Vec<ParseDi
         run_name,
         triggers,
         jobs,
+        jobs_end_line,
         permissions,
         defaults,
         env,

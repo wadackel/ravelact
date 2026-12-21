@@ -1,6 +1,5 @@
 ---
 source: tests/e2e.rs
-assertion_line: 292
 expression: projection
 ---
 {
@@ -25,7 +24,7 @@ expression: projection
       "subpath": null
     }
   ],
-  "schema_version": 12,
+  "schema_version": 13,
   "workflows": [
     {
       "id": ".github/workflows/ci.yml",

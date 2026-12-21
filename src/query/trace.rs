@@ -912,6 +912,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: anns,
+            jobs_end_line: None,
         }
     }
 
@@ -931,6 +932,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         }
     }
 
@@ -1014,6 +1016,7 @@ mod tests {
                 env: Default::default(),
                 concurrency: None,
                 annotations: Vec::new(),
+                jobs_end_line: None,
             }
         }
 
@@ -1106,6 +1109,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let composite = LocalAction {
             id: ActionId(composite_id.into()),
@@ -1295,6 +1299,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let ir = Ir {
             schema_version: 1,
@@ -1405,6 +1410,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let callee = Workflow {
             id: WorkflowId(callee_id.into()),
@@ -1421,6 +1427,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let ir = Ir {
             schema_version: 1,
@@ -1530,6 +1537,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             annotations: Vec::new(),
+            jobs_end_line: None,
         };
         let ir = Ir {
             schema_version: 1,
@@ -1629,6 +1637,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         }
     }
 

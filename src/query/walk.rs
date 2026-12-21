@@ -261,6 +261,7 @@ mod tests {
             env: Default::default(),
             concurrency: None,
             annotations: anns,
+            jobs_end_line: None,
         }
     }
 

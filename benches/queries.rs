@@ -46,6 +46,7 @@ fn workflow(id: &str, triggers: Vec<TriggerSpec>, jobs: Vec<Job>) -> Workflow {
         env: Default::default(),
         concurrency: None,
         annotations: Vec::new(),
+        jobs_end_line: None,
     }
 }
 

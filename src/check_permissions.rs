@@ -636,6 +636,7 @@ mod tests {
             env: BTreeMap::new(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         }
     }
 
@@ -655,6 +656,7 @@ mod tests {
             env: BTreeMap::new(),
             concurrency: None,
             annotations: Vec::new(),
+            jobs_end_line: None,
         }
     }
 
