@@ -44,7 +44,7 @@ use axum::Router;
 use connectrpc::{ConnectError, RequestContext, Response as ConnectResponse, ServiceResult};
 use globset::GlobSet;
 use rust_embed::Embed;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -145,7 +145,7 @@ fn build_graph_response(ir: &Ir, findings_by_node: &FindingsByNode) -> pb::GetGr
         b.mark_local_action(&id);
         b.add_node(id, label, "local-action");
     }
-    for ea in &ir.external_actions {
+    for ea in standalone_external_actions(ir) {
         let id = external_action_node_id(ea);
         b.mark_external_action(&id);
         b.add_node(id, external_action_label(ea), "external-action");
@@ -791,8 +791,7 @@ fn build_search_corpus(ir: &Ir) -> Vec<CorpusEntry> {
     for wf in &ir.workflows {
         let id = workflow_node_id(&wf.id);
         let label = wf.name.clone().unwrap_or_else(|| wf.id.0.clone());
-        let file = wf.source.file.display().to_string();
-        let mut searchable = format!("{id}\n{label}\n{file}");
+        let mut searchable = format!("{id}\n{label}");
         for t in &wf.triggers {
             searchable.push('\n');
             searchable.push_str(t.event.name());
@@ -811,8 +810,7 @@ fn build_search_corpus(ir: &Ir) -> Vec<CorpusEntry> {
     for la in &ir.actions {
         let id = action_node_id(&la.id);
         let label = la.name.clone().unwrap_or_else(|| la.id.0.clone());
-        let file = la.source.file.display().to_string();
-        let searchable = format!("{id}\n{label}\n{file}");
+        let searchable = format!("{id}\n{label}");
         let label_lower = label.to_lowercase();
         let searchable_lower = searchable.to_lowercase();
         out.push(CorpusEntry {
@@ -824,7 +822,7 @@ fn build_search_corpus(ir: &Ir) -> Vec<CorpusEntry> {
         });
     }
 
-    for ea in &ir.external_actions {
+    for ea in standalone_external_actions(ir) {
         let id = external_action_node_id(ea);
         let label = external_action_label(ea);
         let searchable = format!("{id}\n{label}");
@@ -839,7 +837,61 @@ fn build_search_corpus(ir: &Ir) -> Vec<CorpusEntry> {
         });
     }
 
+    for (owner, repo, path, gitref) in external_workflow_refs(ir) {
+        let id = external_workflow_node_id(owner, repo, path, gitref);
+        let label = format!("{owner}/{repo}/{path}@{gitref}");
+        let searchable = format!("{id}\n{label}");
+        let label_lower = label.to_lowercase();
+        let searchable_lower = searchable.to_lowercase();
+        out.push(CorpusEntry {
+            id,
+            kind: "external-workflow",
+            label,
+            label_lower,
+            searchable_lower,
+        });
+    }
+
     out
+}
+
+/// Distinct `(owner, repo, path, gitref)` of every external reusable-workflow
+/// call, in sorted order.
+fn external_workflow_refs(ir: &Ir) -> BTreeSet<(&str, &str, &str, &str)> {
+    ir.workflows
+        .iter()
+        .flat_map(|wf| &wf.jobs)
+        .filter_map(|job| job.calls_workflow.as_ref())
+        .filter_map(|call| match &call.workflow_ref {
+            WorkflowRef::External {
+                owner,
+                repo,
+                path,
+                gitref,
+            } => Some((
+                owner.as_str(),
+                repo.as_str(),
+                path.as_str(),
+                gitref.as_str(),
+            )),
+            WorkflowRef::Local(_) => None,
+        })
+        .collect()
+}
+
+/// `ir.external_actions` also holds the reusable-workflow refs, which the
+/// graph already shows as `ew:` nodes; listing them again would add an
+/// isolated `ea:` twin of each.
+fn standalone_external_actions(ir: &Ir) -> impl Iterator<Item = &ExternalActionRef> {
+    let workflows = external_workflow_refs(ir);
+    ir.external_actions.iter().filter(move |ea| {
+        !workflows.contains(&(
+            ea.owner.as_str(),
+            ea.repo.as_str(),
+            ea.subpath.as_deref().unwrap_or(""),
+            ea.gitref.as_str(),
+        ))
+    })
 }
 
 fn collect_trace_node_ids(node: &trace_query::TraceNode, out: &mut HashSet<String>) {
@@ -966,7 +1018,7 @@ impl BrowseSvc {
 
     /// `Search` — multi-token AND case-insensitive substring search over
     /// the same node set served by `GetGraph`. Corpus per node is
-    /// `id + label + file-path + entry-trigger event names` joined with
+    /// `id + label + entry-trigger event names` joined with
     /// `\n` and lowercased once. Empty `q` short-circuits to an empty
     /// result; results are truncated to `limit` (default 200) with
     /// `truncated` flag.
@@ -1197,10 +1249,7 @@ impl BrowseSvc {
                 })
             }
             "external-action" => {
-                let ea = self
-                    .ir
-                    .external_actions
-                    .iter()
+                let ea = standalone_external_actions(&self.ir)
                     .find(|e| external_action_node_id(e).strip_prefix("ea:") == Some(id))
                     .ok_or_else(|| {
                         ConnectError::not_found(format!("external-action not found: {id}"))
@@ -2260,6 +2309,41 @@ mod tests {
     }
 
     #[test]
+    fn search_response_ignores_parent_directories_of_the_checkout() {
+        let ir = load_simple_ir();
+        let file = ir.workflows[0].source.file.display().to_string();
+        assert!(
+            file.contains("fixtures"),
+            "premise: the stored path carries the checkout's directories, got {file}",
+        );
+        let svc = svc_for(ir);
+        let resp = svc.search_response("fixtures", None, None);
+        assert!(
+            resp.matches.is_empty(),
+            "a directory above the repository must not match, got {:?}",
+            resp.matches.iter().map(|m| &m.id).collect::<Vec<_>>(),
+        );
+    }
+
+    #[test]
+    fn search_response_finds_external_workflow_node() {
+        let ir = load_fixture_ir("tests/fixtures/synthetic/cross-repo-call");
+        let svc = svc_for(ir);
+        let resp = svc.search_response("example-org", None, None);
+        let ew: Vec<_> = resp
+            .matches
+            .iter()
+            .filter(|m| m.id.starts_with("ew:"))
+            .collect();
+        assert!(!ew.is_empty(), "ew node must be searchable");
+        assert!(ew.iter().all(|m| m.kind == "external-workflow"));
+        assert!(
+            resp.matches.iter().all(|m| !m.id.starts_with("ea:")),
+            "reusable-workflow refs must not surface as ea: nodes",
+        );
+    }
+
+    #[test]
     fn search_response_kind_filter_restricts_results() {
         let svc = svc_for(load_simple_ir());
         let unfiltered = svc.search_response("ci", None, None);
@@ -2549,6 +2633,23 @@ mod tests {
             kinds.contains("external-workflow"),
             "cross-repo-call should emit external-workflow node, got: {kinds:?}",
         );
+    }
+
+    #[test]
+    fn build_graph_response_has_one_node_per_external_workflow_call() {
+        let ir = build_ir(
+            Path::new("tests/fixtures/synthetic/cross-repo-call"),
+            &GlobSet::empty(),
+        )
+        .expect("cross-repo-call fixture should load");
+        let resp = build_graph_response(&ir, &FindingsByNode::new());
+        let ids: Vec<&str> = resp.nodes.iter().map(|n| node_fields(n).0).collect();
+        let ew: Vec<&&str> = ids.iter().filter(|i| i.starts_with("ew:")).collect();
+        assert!(!ew.is_empty());
+        for id in ew {
+            let twin = format!("ea:{}", id.strip_prefix("ew:").unwrap());
+            assert!(!ids.contains(&twin.as_str()), "stray {twin} next to {id}");
+        }
     }
 
     // -----------------------------------------------------------------
