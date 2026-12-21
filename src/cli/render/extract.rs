@@ -1,4 +1,5 @@
 use crate::cache;
+use crate::markdown;
 use crate::suggest_extract;
 use crate::ui::{self, Status, Ui};
 use anyhow::Result;
@@ -48,13 +49,14 @@ pub(in crate::cli) fn run(
                     // safe.
                     let first = &c.occurrences[0];
                     println!(
-                        "| {} | {} | {} | `{}:{}..{}` |",
+                        "| {} | {} | {} | {} |",
                         c.score,
                         c.length,
                         c.occurrences.len(),
-                        first.container,
-                        first.start,
-                        first.end
+                        markdown::code_cell(&format!(
+                            "{}:{}..{}",
+                            first.container, first.start, first.end
+                        ))
                     );
                 }
             }

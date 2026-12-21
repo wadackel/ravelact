@@ -21,6 +21,7 @@ use crate::findings::enrich::{enrich, EnrichedFinding, PriorityReason};
 use crate::findings::model::Severity;
 use crate::findings::read_findings;
 use crate::ir::{ActionId, Ir, WorkflowId};
+use crate::markdown;
 
 /// Load every `--findings` file and run the full M1 pipeline, concatenating
 /// the results (no cross-file dedup — see plan).
@@ -255,6 +256,25 @@ pub(in crate::cli) fn scoped_findings<'a>(
     out
 }
 
+/// The nodes of `ordered_nodes` that have findings, deduped (first occurrence
+/// wins), each with its display string and its sorted findings.
+fn scoped_groups<'a, 'b>(
+    grouped: &'b HashMap<NodeKey, Vec<&'a EnrichedFinding>>,
+    ordered_nodes: &'b [(NodeKey, String)],
+) -> Vec<(&'b str, &'b [&'a EnrichedFinding])> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (key, display) in ordered_nodes {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some(group) = grouped.get(key) {
+            out.push((display.as_str(), group.as_slice()));
+        }
+    }
+    out
+}
+
 /// Render a "findings per node" body for the given ordered node scope. Each
 /// node with findings emits its display line followed by indented bullets;
 /// nodes without findings are skipped. Returns "" when nothing to show. The
@@ -264,15 +284,31 @@ pub(in crate::cli) fn render_scoped_findings(
     ordered_nodes: &[(NodeKey, String)],
     show_priority: bool,
 ) -> String {
-    let mut seen = std::collections::HashSet::new();
     let mut out = String::new();
-    for (key, display) in ordered_nodes {
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        if let Some(group) = grouped.get(key) {
-            out.push_str(&format!("  {display}\n"));
-            out.push_str(&render_node_findings(group, show_priority, "    "));
+    for (display, group) in scoped_groups(grouped, ordered_nodes) {
+        out.push_str(&format!("  {display}\n"));
+        out.push_str(&render_node_findings(group, show_priority, "    "));
+    }
+    out
+}
+
+/// Markdown form of [`render_scoped_findings`]: a nested list with one item per
+/// node and one sub-item per finding, so CommonMark keeps each finding on its
+/// own line. Paths and labels go through the table-cell escapers because they
+/// carry user-controlled text.
+pub(in crate::cli) fn render_scoped_findings_markdown(
+    grouped: &HashMap<NodeKey, Vec<&EnrichedFinding>>,
+    ordered_nodes: &[(NodeKey, String)],
+    show_priority: bool,
+) -> String {
+    let mut out = String::new();
+    for (display, group) in scoped_groups(grouped, ordered_nodes) {
+        out.push_str(&format!("- {}\n", markdown::code_cell(display)));
+        for ef in group {
+            out.push_str(&format!(
+                "  - {}\n",
+                markdown::table_cell(&finding_label(ef, show_priority))
+            ));
         }
     }
     out

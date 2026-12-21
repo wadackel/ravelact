@@ -1,4 +1,5 @@
 use crate::cache;
+use crate::markdown;
 use crate::query::{self, dedup::DedupCluster};
 use crate::ui::{self, Status, Ui};
 use anyhow::Result;
@@ -39,9 +40,9 @@ pub(in crate::cli) fn run(
                 // shows it 1-based for human readability; do not align them.
                 for c in &clusters {
                     println!(
-                        "| #{} | `{}` | {} | {} |",
+                        "| #{} | {} | {} | {} |",
                         c.cluster_index,
-                        c.representative.0,
+                        markdown::code_cell(&c.representative.0),
                         c.members.len() + 1,
                         c.triggers_differ
                     );

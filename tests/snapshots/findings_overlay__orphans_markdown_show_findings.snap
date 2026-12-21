@@ -8,10 +8,10 @@ expression: out
 
 | Kind | Target | Detail |
 |---|---|---|
-| local-action-composite | `.github/actions/orphan-tool` | unused |
+| local-action-composite | <code>.github/actions/orphan-tool</code> | unused |
 
 #### Findings on orphans (prefer deletion)
 
-  .github/actions/orphan-tool
-    - [zizmor/high] template-injection (L10)
-    - [zizmor/high] unpinned-uses (L7)
+- <code>.github/actions/orphan-tool</code>
+  - \[zizmor/high\] template-injection (L10)
+  - \[zizmor/high\] unpinned-uses (L7)

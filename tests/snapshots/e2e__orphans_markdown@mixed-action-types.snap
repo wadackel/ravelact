@@ -8,6 +8,6 @@ expression: out
 
 | Kind | Target | Detail |
 |---|---|---|
-| local-action-composite | `.github/actions/unused-composite` | unused |
-| local-action-docker | `.github/actions/unused-docker` | unused |
-| local-action-javascript | `.github/actions/unused-js` | unused |
+| local-action-composite | <code>.github/actions/unused-composite</code> | unused |
+| local-action-docker | <code>.github/actions/unused-docker</code> | unused |
+| local-action-javascript | <code>.github/actions/unused-js</code> | unused |

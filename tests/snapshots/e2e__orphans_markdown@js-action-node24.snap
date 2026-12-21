@@ -8,4 +8,4 @@ expression: out
 
 | Kind | Target | Detail |
 |---|---|---|
-| local-action-javascript | `.` | unused |
+| local-action-javascript | <code>.</code> | unused |

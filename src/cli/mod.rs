@@ -1249,10 +1249,14 @@ fn cmd_impact(
                 println!("| Kind | Target |");
                 println!("|---|---|");
                 for wf in &workflows {
-                    println!("| workflow | `{}` |", wf.0);
+                    println!("| workflow | {} |", markdown::code_cell(&wf.0));
                 }
                 for (id, kind) in &actions {
-                    println!("| local-action-{} | `{}` |", kind.label(), id.0);
+                    println!(
+                        "| local-action-{} | {} |",
+                        kind.label(),
+                        markdown::code_cell(&id.0)
+                    );
                 }
             }
             if findings.show_findings && !scoped.is_empty() {
@@ -1261,7 +1265,7 @@ fn cmd_impact(
                 println!();
                 print!(
                     "{}",
-                    render::findings_overlay::render_scoped_findings(
+                    render::findings_overlay::render_scoped_findings_markdown(
                         &grouped,
                         &scope,
                         findings.show_priority

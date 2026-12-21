@@ -8,4 +8,4 @@ expression: out
 
 | Kind | Target | Detail |
 |---|---|---|
-| local-action-composite | `.github/actions/orphan-tool` | unused |
+| local-action-composite | <code>.github/actions/orphan-tool</code> | unused |

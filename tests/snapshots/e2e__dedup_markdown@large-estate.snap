@@ -8,5 +8,5 @@ expression: out
 
 | Cluster | Representative | Members | Triggers differ |
 |---|---|---:|---|
-| #0 | `.github/workflows/ci.yml` | 2 | true |
-| #1 | `.github/workflows/update-cares.yml` | 8 | false |
+| #0 | <code>.github/workflows/ci.yml</code> | 2 | true |
+| #1 | <code>.github/workflows/update-cares.yml</code> | 8 | false |
