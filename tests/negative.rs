@@ -289,8 +289,8 @@ fn action_missing_runs_block_emits_warning_and_succeeds() {
     let tmp = empty_repo();
     write_file(tmp.path(), ".github/workflows/m.yaml", TINY_VALID_WORKFLOW);
     // No `runs:` key — the action parser rejects this with `missing \`runs\``,
-    // and `rebuild_ir_from_inventory` swallows the per-action error as a
-    // `warn:` line so the rest of the build can complete.
+    // and `rebuild_ir_from_inventory` turns the per-action error into a
+    // diagnostic so the rest of the build can complete.
     write_file(
         tmp.path(),
         ".github/actions/x/action.yml",
@@ -301,8 +301,9 @@ fn action_missing_runs_block_emits_warning_and_succeeds() {
         .assert()
         .success()
         .code(0)
-        .stderr(predicate::str::contains("warn: parse action"))
-        .stderr(predicate::str::contains("missing `runs`"));
+        .stderr(predicate::str::contains("action skipped"))
+        .stderr(predicate::str::contains("missing `runs`"))
+        .stdout(predicate::str::contains("built with diagnostics"));
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +324,7 @@ fn action_unknown_runs_using_emits_warning_and_succeeds() {
         .assert()
         .success()
         .code(0)
-        .stderr(predicate::str::contains("warn: parse action"))
+        .stderr(predicate::str::contains("action skipped"))
         .stderr(predicate::str::contains("unknown runs.using"))
         .stderr(predicate::str::contains("rust2025"));
 }
@@ -465,4 +466,103 @@ fn empty_repo_dump_produces_empty_ir() {
         "empty repo should yield empty external_actions, got {:?}",
         v["external_actions"],
     );
+}
+
+// ---------------------------------------------------------------------------
+// 12. One file's bad input does not abort the run
+// ---------------------------------------------------------------------------
+
+#[test]
+fn job_level_uses_that_fails_to_parse_is_a_diagnostic() {
+    let tmp = empty_repo();
+    write_file(
+        tmp.path(),
+        ".github/workflows/good.yaml",
+        TINY_VALID_WORKFLOW,
+    );
+    write_file(
+        tmp.path(),
+        ".github/workflows/bad.yaml",
+        "on: push\njobs:\n  a:\n    uses: acme/reusable\n",
+    );
+
+    // `--no-cache`: a cached load does not replay parse diagnostics.
+    for (command, analysed) in [("wiring", "no findings"), ("triggers", "good.yaml")] {
+        cmd(tmp.path(), &["--no-cache", command])
+            .assert()
+            .success()
+            .code(0)
+            .stderr(predicate::str::contains(
+                "bad.yaml:4: invalid job `uses`: workflow uses: missing @ref in acme/reusable",
+            ))
+            .stderr(predicate::str::contains("missing `runs-on`").not())
+            .stdout(predicate::str::contains(analysed));
+    }
+}
+
+#[test]
+fn unparseable_action_yaml_keeps_yaml_cause_and_counts_as_diagnostic() {
+    let tmp = empty_repo();
+    write_file(tmp.path(), ".github/workflows/m.yaml", TINY_VALID_WORKFLOW);
+    write_file(
+        tmp.path(),
+        ".github/actions/bad/action.yaml",
+        "name: [unclosed\n",
+    );
+
+    cmd(tmp.path(), &["build"])
+        .assert()
+        .success()
+        .code(0)
+        .stderr(predicate::str::contains(
+            "action.yaml:2: action skipped: parse YAML",
+        ))
+        .stderr(predicate::str::contains("while parsing a flow sequence"))
+        .stdout(predicate::str::contains("built with diagnostics"))
+        .stdout(predicate::str::is_match(r"diagnostics\s+1\n").unwrap());
+}
+
+#[test]
+fn empty_and_comment_only_workflows_are_skipped_with_diagnostic() {
+    let tmp = empty_repo();
+    write_file(
+        tmp.path(),
+        ".github/workflows/good.yaml",
+        TINY_VALID_WORKFLOW,
+    );
+    write_file(
+        tmp.path(),
+        ".github/workflows/disabled.yaml",
+        "# on: push\n# jobs:\n#   x:\n#     runs-on: ubuntu-latest\n",
+    );
+    write_file(tmp.path(), ".github/workflows/zero.yaml", "");
+
+    let assert = cmd(tmp.path(), &["dump"])
+        .assert()
+        .success()
+        .code(0)
+        .stderr(predicate::str::contains(
+            "disabled.yaml:1: workflow skipped: empty YAML document",
+        ))
+        .stderr(predicate::str::contains(
+            "zero.yaml:1: workflow skipped: empty YAML document",
+        ));
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).expect("utf8 stdout");
+    let v: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let ids: Vec<&str> = v["workflows"]
+        .as_array()
+        .expect("workflows array")
+        .iter()
+        .filter_map(|w| w["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec![".github/workflows/good.yaml"]);
+
+    // Skipped files are not cached, so a cached rerun reports them again.
+    cmd(tmp.path(), &["build"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "disabled.yaml:1: workflow skipped",
+        ))
+        .stdout(predicate::str::contains("built with diagnostics"));
 }

@@ -1,5 +1,4 @@
 use crate::ir::*;
-use anyhow::{anyhow, Result};
 use saphyr::{MarkedYaml, Scalar, YamlData};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,22 +14,27 @@ pub(super) fn parse_jobs(
     workflow_id: &WorkflowId,
     diags: &mut Vec<ParseDiagnostic>,
     file: &Path,
-) -> Result<Vec<Job>> {
+) -> Vec<Job> {
     let Some(node) = value else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let YamlData::Mapping(map) = &node.data else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let mut out = Vec::new();
     for (k, v) in map.iter() {
-        let id = as_str(k)
-            .ok_or_else(|| anyhow!("job key must be a string"))?
-            .to_string();
         let line = k.span.start.line();
-        out.push(parse_job(&id, v, workflow_id, line, diags, file)?);
+        let Some(id) = as_str(k) else {
+            diags.push(ParseDiagnostic {
+                file: file.to_path_buf(),
+                line,
+                message: "job skipped: job key must be a string".to_string(),
+            });
+            continue;
+        };
+        out.push(parse_job(id, v, workflow_id, line, diags, file));
     }
-    Ok(out)
+    out
 }
 
 fn parse_job(
@@ -40,7 +44,7 @@ fn parse_job(
     source_line: usize,
     diags: &mut Vec<ParseDiagnostic>,
     file: &Path,
-) -> Result<Job> {
+) -> Job {
     let path = file;
     let needs = match get_field(value, "needs").map(|v| &v.data) {
         Some(YamlData::Value(Scalar::String(s))) => vec![s.to_string()],
@@ -53,29 +57,33 @@ fn parse_job(
 
     let permissions = parse_permissions(get_field(value, "permissions"), diags, file);
 
-    let calls_workflow = if let Some(uses_val) = get_field(value, "uses") {
-        if let Some(uses_str) = as_str(uses_val) {
-            let workflow_ref = parse_workflow_ref(uses_str)?;
-            let with = parse_string_map(get_field(value, "with"));
-            let secrets = parse_secrets_pass(get_field(value, "secrets"));
-            Some(CallsWorkflow {
+    let uses_node = get_field(value, "uses");
+    let calls_workflow = uses_node.and_then(|uses_val| {
+        let uses_str = as_str(uses_val)?;
+        match parse_workflow_ref(uses_str) {
+            Ok(workflow_ref) => Some(CallsWorkflow {
                 workflow_ref,
-                with,
-                secrets,
-            })
-        } else {
-            None
+                with: parse_string_map(get_field(value, "with")),
+                secrets: parse_secrets_pass(get_field(value, "secrets")),
+            }),
+            Err(err) => {
+                diags.push(ParseDiagnostic {
+                    file: path.to_path_buf(),
+                    line: uses_val.span.start.line(),
+                    message: format!("invalid job `uses`: {err}"),
+                });
+                None
+            }
         }
-    } else {
-        None
-    };
+    });
 
     let runs_on = parse_runs_on(get_field(value, "runs-on"));
 
     // Reusable-workflow caller jobs must omit `runs-on` per spec; all other
     // jobs require it. Emit a non-fatal diagnostic rather than a hard error so
-    // the rest of the IR is still usable.
-    if calls_workflow.is_none() && runs_on.is_none() {
+    // the rest of the IR is still usable. A job whose `uses:` failed to parse
+    // has already been reported above and is not missing `runs-on`.
+    if uses_node.and_then(as_str).is_none() && runs_on.is_none() {
         diags.push(ParseDiagnostic {
             file: path.to_path_buf(),
             line: source_line,
@@ -96,7 +104,7 @@ fn parse_job(
     let container = parse_container(get_field(value, "container"));
     let services = parse_services(get_field(value, "services"));
 
-    Ok(Job {
+    Job {
         id: JobId(id.to_string()),
         workflow: workflow_id.clone(),
         needs,
@@ -118,7 +126,7 @@ fn parse_job(
         container,
         services,
         annotations: Vec::new(),
-    })
+    }
 }
 
 /// Parse `jobs.<job_id>.runs-on` into a [`RunsOn`] value.

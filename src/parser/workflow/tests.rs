@@ -85,6 +85,93 @@ jobs:
 }
 
 #[test]
+fn job_level_uses_that_fails_to_parse_is_a_diagnostic() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let path = write_workflow(
+        root,
+        ".github/workflows/bad.yml",
+        r#"on: push
+jobs:
+  a:
+    uses: acme/reusable
+  d:
+    uses: docker://alpine:3
+  ok:
+    uses: ./.github/workflows/callee.yml
+"#,
+    );
+    let (wf, diags) = parse_workflow(&path, root).unwrap();
+
+    let ids: Vec<&str> = wf.jobs.iter().map(|j| j.id.0.as_str()).collect();
+    assert_eq!(ids, vec!["a", "d", "ok"], "every job stays in the IR");
+    assert!(wf.jobs[0].calls_workflow.is_none());
+    assert!(wf.jobs[1].calls_workflow.is_none());
+    assert!(wf.jobs[2].calls_workflow.is_some());
+
+    let messages: Vec<(usize, &str)> = diags.iter().map(|d| (d.line, d.message.as_str())).collect();
+    assert_eq!(
+        messages,
+        vec![
+            (
+                4,
+                "invalid job `uses`: workflow uses: missing @ref in acme/reusable"
+            ),
+            (
+                6,
+                "invalid job `uses`: workflow uses: missing @ref in docker://alpine:3"
+            ),
+        ],
+        "one diagnostic per bad `uses:`, and no `missing runs-on` for them"
+    );
+}
+
+#[test]
+fn job_without_uses_or_runs_on_is_still_reported() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let path = write_workflow(
+        root,
+        ".github/workflows/ci.yml",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: echo\n",
+    );
+    let (_, diags) = parse_workflow(&path, root).unwrap();
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].message, "job `a` is missing `runs-on`");
+}
+
+#[test]
+fn non_string_job_key_is_skipped_with_diagnostic() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let path = write_workflow(
+        root,
+        ".github/workflows/ci.yml",
+        "on: push\njobs:\n  1:\n    runs-on: x\n  ok:\n    runs-on: x\n",
+    );
+    let (wf, diags) = parse_workflow(&path, root).unwrap();
+    let ids: Vec<&str> = wf.jobs.iter().map(|j| j.id.0.as_str()).collect();
+    assert_eq!(ids, vec!["ok"]);
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].line, 3);
+    assert_eq!(diags[0].message, "job skipped: job key must be a string");
+}
+
+#[test]
+fn empty_and_comment_only_workflows_fail_with_empty_document() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for (name, content) in [
+        ("zero.yml", ""),
+        ("comments.yml", "# on: push\n# jobs:\n#   x:\n"),
+    ] {
+        let path = write_workflow(root, &format!(".github/workflows/{name}"), content);
+        let err = parse_workflow(&path, root).unwrap_err();
+        assert!(err.is::<EmptyDocument>(), "{name}: {err:#}");
+    }
+}
+
+#[test]
 fn parses_workflow_call_signature() {
     let dir = tempdir().unwrap();
     let root = dir.path();
