@@ -1,3 +1,4 @@
+use crate::expr::{sole_access, template_expressions, Segment};
 use crate::ir::{EventKind, Ir, SecretsPass, Workflow, WorkflowRef};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,8 +121,8 @@ struct ChainDrop {
 }
 
 /// Walks `hops` from the leaf back to the entry point, following each
-/// `KEY: ${{ secrets.SRC }}` rename to the name the caller must hold. Values
-/// that are not a single `secrets.<name>` reference cannot be traced and count
+/// `KEY: ${{ secrets.SRC }}` (or `secrets['SRC']`) rename to the name the caller must hold. Values
+/// that are not a single `secrets` reference cannot be traced and count
 /// as delivered, as does reaching the entry point, which holds every secret.
 fn trace_drop(hops: &[&Hop], secret: &str) -> Option<ChainDrop> {
     let mut needed = secret.to_string();
@@ -155,7 +156,7 @@ fn trace_drop(hops: &[&Hop], secret: &str) -> Option<ChainDrop> {
         };
         match secret_reference(value) {
             Some(source) if !source.eq_ignore_ascii_case("GITHUB_TOKEN") => {
-                needed = source.to_string();
+                needed = source;
                 from_reference = true;
             }
             _ => return None,
@@ -164,19 +165,23 @@ fn trace_drop(hops: &[&Hop], secret: &str) -> Option<ChainDrop> {
     None
 }
 
-/// `SRC` when `value` is exactly `${{ secrets.SRC }}`.
-fn secret_reference(value: &str) -> Option<&str> {
-    let name = value
-        .trim()
-        .strip_prefix("${{")?
-        .strip_suffix("}}")?
-        .trim()
-        .strip_prefix("secrets.")?;
-    let is_ident = !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    is_ident.then_some(name)
+/// `SRC` when `value` is exactly `${{ secrets.SRC }}` or `${{ secrets['SRC'] }}`.
+fn secret_reference(value: &str) -> Option<String> {
+    let value = value.trim();
+    let [body] = template_expressions(value)[..] else {
+        return None;
+    };
+    if value.len() != body.len() + "${{}}".len() || !value.starts_with("${{") {
+        return None;
+    }
+    let access = sole_access(body)?;
+    let [Segment::Name(name)] = access.path.as_slice() else {
+        return None;
+    };
+    access
+        .root
+        .eq_ignore_ascii_case("secrets")
+        .then(|| name.clone())
 }
 
 pub fn check(ir: &Ir) -> Vec<Finding> {
@@ -332,7 +337,14 @@ fn dfs(
                     } else {
                         format!(", expected as `{}`", dropped.name)
                     };
-                    let key = format!("Chain|{}|{}|{}|{}", entry, dropped_at, leaf, decl.name);
+                    let key = format!(
+                        "Chain|{}|{}|{}|{}|{}",
+                        chain.join(">"),
+                        dropped_at,
+                        drop_hop.caller_job,
+                        decl.name,
+                        dropped.name
+                    );
                     if emitted.insert(key) {
                         findings.push(Finding {
                             kind: FindingKind::SecretsInheritChainBreak {
@@ -682,6 +694,99 @@ mod tests {
         }
     }
 
+    /// Two entry jobs that each drop the secret on their own path to the same
+    /// leaf are two breaks to fix, not one.
+    #[test]
+    fn chain_break_is_reported_for_every_dropping_job() {
+        for same_mid in [false, true] {
+            let entry = entry_workflow(
+                "entry.yml",
+                vec![
+                    calling_job(
+                        "j1",
+                        "entry.yml",
+                        WorkflowRef::Local(WorkflowId("mid1.yml".into())),
+                        SecretsPass::None,
+                    ),
+                    calling_job(
+                        "j2",
+                        "entry.yml",
+                        WorkflowRef::Local(WorkflowId(
+                            if same_mid { "mid1.yml" } else { "mid2.yml" }.into(),
+                        )),
+                        SecretsPass::None,
+                    ),
+                ],
+            );
+            let mid = |id: &str| {
+                callable_workflow(
+                    id,
+                    vec![calling_job(
+                        "j",
+                        id,
+                        WorkflowRef::Local(WorkflowId("leaf.yml".into())),
+                        SecretsPass::Inherit,
+                    )],
+                    vec![],
+                )
+            };
+            let leaf =
+                callable_workflow("leaf.yml", vec![empty_job("done", "leaf.yml")], vec!["S"]);
+            let findings = check(&ir_with(vec![
+                entry,
+                mid("mid1.yml"),
+                mid("mid2.yml"),
+                leaf,
+            ]));
+            let mut jobs: Vec<String> = findings
+                .iter()
+                .filter_map(|f| match &f.location {
+                    FindingLocation::Job { job, .. }
+                        if matches!(f.kind, FindingKind::SecretsInheritChainBreak { .. }) =>
+                    {
+                        Some(job.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            jobs.sort();
+            assert_eq!(jobs, ["j1", "j2"], "same_mid: {same_mid}");
+        }
+    }
+
+    /// A break below the entry job is one finding however many entry jobs
+    /// reach it: its location and chain are the same.
+    #[test]
+    fn chain_break_below_the_entry_is_reported_once() {
+        let entry = entry_workflow(
+            "entry.yml",
+            ["j1", "j2"]
+                .iter()
+                .map(|id| {
+                    calling_job(
+                        id,
+                        "entry.yml",
+                        WorkflowRef::Local(WorkflowId("mid.yml".into())),
+                        SecretsPass::Inherit,
+                    )
+                })
+                .collect(),
+        );
+        let mid = callable_workflow(
+            "mid.yml",
+            vec![calling_job(
+                "j",
+                "mid.yml",
+                WorkflowRef::Local(WorkflowId("leaf.yml".into())),
+                SecretsPass::None,
+            )],
+            vec![],
+        );
+        let leaf = callable_workflow("leaf.yml", vec![empty_job("done", "leaf.yml")], vec!["S"]);
+        let findings = check(&ir_with(vec![entry, mid, leaf]));
+        assert_eq!(findings.len(), 1, "{findings:?}");
+    }
+
     /// Explicit-map propagation with a rename: caller passes
     /// `NPM_TOKEN: ${{ secrets.SOURCE }}`. The callee requires `NPM_TOKEN` —
     /// the caller's key carries the secret under that name, so no finding.
@@ -854,6 +959,21 @@ mod tests {
     }
 
     #[test]
+    fn trace_follows_rename_written_as_index() {
+        let passes = vec![
+            explicit_pass(&[("NPM", "${{ secrets.NPM_TOKEN }}")]),
+            explicit_pass(&[("TOKEN", "${{ secrets['NPM'] }}")]),
+        ];
+        assert_eq!(trace(passes, "TOKEN"), None);
+
+        let passes = vec![
+            explicit_pass(&[("OTHER", "${{ secrets.OTHER }}")]),
+            explicit_pass(&[("TOKEN", "${{ secrets['NPM'] }}")]),
+        ];
+        assert_eq!(trace(passes, "TOKEN"), dropped(0, "NPM"));
+    }
+
+    #[test]
     fn trace_inherit_keeps_name() {
         let delivered = vec![
             explicit_pass(&[("X", "${{ secrets.X }}")]),
@@ -875,7 +995,9 @@ mod tests {
             "${{ vars.TOKEN }}",
             "${{ secrets.A || secrets.B }}",
             "${{ secrets.A }}${{ secrets.B }}",
-            "${{ secrets['A'] }}",
+            "${{ secrets[matrix.k] }}",
+            "${{ secrets.A.B }}",
+            "${{ secrets[\"A\"] }}",
         ] {
             let passes = vec![explicit_pass(&[]), explicit_pass(&[("TOKEN", value)])];
             assert_eq!(trace(passes, "TOKEN"), None, "value: {value}");
