@@ -1542,6 +1542,7 @@ dependencies = [
  "globset",
  "http-body",
  "insta",
+ "percent-encoding",
  "predicates",
  "regex",
  "rust-embed",

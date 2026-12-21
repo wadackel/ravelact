@@ -29,6 +29,7 @@ pub fn read_findings(path: &Path) -> anyhow::Result<Vec<Finding>> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("failed to read findings file {}: {e}", path.display()))?;
     read_findings_str(&raw)
+        .map_err(|e| anyhow::anyhow!("failed to load findings file {}: {e}", path.display()))
 }
 
 /// Parse findings from an in-memory string (SARIF only).

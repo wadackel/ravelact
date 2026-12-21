@@ -906,6 +906,8 @@ External tools like [`zizmor`](https://github.com/woodruffw/zizmor) (security au
 
 Input is **SARIF only**. The format is auto-detected from the document shape (a `$schema` mentioning `sarif`, or a top-level `runs` array), so any SARIF-emitting tool works — `zizmor` and `actionlint` are first-class, and other sources (e.g. `trivy`) are carried through generically.
 
+Artifact locations may be relative paths, percent-encoded URIs, `file:` URIs or absolute paths under the repository root, and a relative `uri` is resolved against its `uriBaseId` in the run's `originalUriBaseIds`.
+
 ```sh
 # zizmor emits SARIF natively
 zizmor --format sarif .github/workflows > zizmor.sarif

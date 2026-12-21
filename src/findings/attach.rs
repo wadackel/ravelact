@@ -18,14 +18,14 @@
 //! starting on one line) resolves to the nearest preceding anchor and is
 //! therefore Heuristic, never Exact.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::ir::{ActionId, Ir, JobId, LocalAction, Workflow, WorkflowId};
 use crate::query::impact::{classify_input, InputClassification};
 
-use super::model::Finding;
+use super::model::{Finding, Location};
 
 /// The IR node a finding resolved to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -87,7 +87,9 @@ struct Anchor {
 
 /// Resolve a finding onto an IR node + sub-anchor with a confidence.
 pub fn attach(ir: &Ir, finding: &Finding) -> Attachment {
-    let path = finding.location.path.to_string_lossy();
+    let path = resolve_path(ir, &finding.location)
+        .to_string_lossy()
+        .into_owned();
     let line = finding.location.start_line.map(|l| l as usize);
 
     match classify_input(ir, &path) {
@@ -130,6 +132,45 @@ pub fn attach(ir: &Ir, finding: &Finding) -> Attachment {
             reason: "path matched no workflow or action in the IR".to_string(),
         },
     }
+}
+
+/// The repo-relative path a finding resolves by. An absolute path (a plain
+/// absolute path or a `file:` URI) is expressed relative to the repository
+/// root. When that does not name an IR node, the unbased `uri` is tried too,
+/// since a `uriBaseId` base may be a path from the machine that ran the
+/// scanner. With no match the path is returned as reported.
+pub fn resolve_path(ir: &Ir, location: &Location) -> PathBuf {
+    let primary = if location.path.is_absolute() {
+        strip_root(&ir.root, &location.path).unwrap_or_else(|| location.path.clone())
+    } else {
+        location.path.clone()
+    };
+    let resolves = |p: &Path| {
+        !matches!(
+            classify_input(ir, &p.to_string_lossy()),
+            InputClassification::Unknown(_)
+        )
+    };
+    if resolves(&primary) {
+        return primary;
+    }
+    match &location.unbased_path {
+        Some(unbased) if resolves(unbased) => unbased.clone(),
+        _ => primary,
+    }
+}
+
+/// `path` relative to `root`, tried as written, then canonicalized: the IR
+/// root is canonical and a scanner may report a symlinked spelling (`/tmp` vs
+/// `/private/tmp`).
+fn strip_root(root: &Path, path: &Path) -> Option<PathBuf> {
+    path.strip_prefix(root)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let canonical = path.canonicalize().ok()?;
+            canonical.strip_prefix(root).ok().map(Path::to_path_buf)
+        })
 }
 
 /// Build the candidate anchors (jobs + steps) for a workflow, each with its

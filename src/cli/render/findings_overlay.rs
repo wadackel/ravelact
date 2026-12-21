@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::findings::attach::{attach, NodeRef};
+use crate::findings::attach::{attach, resolve_path, NodeRef};
 use crate::findings::enrich::{enrich, EnrichedFinding, PriorityReason};
 use crate::findings::model::Severity;
 use crate::findings::read_findings;
@@ -27,7 +27,10 @@ use crate::ir::{ActionId, Ir, WorkflowId};
 pub(in crate::cli) fn load_enriched(ir: &Ir, paths: &[PathBuf]) -> Result<Vec<EnrichedFinding>> {
     let mut out = Vec::new();
     for path in paths {
-        for finding in read_findings(path)? {
+        for mut finding in read_findings(path)? {
+            // Show the repo-relative path even when the report used an
+            // absolute one.
+            finding.location.path = resolve_path(ir, &finding.location);
             let attachment = attach(ir, &finding);
             out.push(enrich(ir, finding, attachment));
         }
@@ -417,6 +420,7 @@ mod tests {
                 severity: source_sev,
                 location: Location {
                     path: "f.yml".into(),
+                    unbased_path: None,
                     start_line: line,
                     start_column: None,
                     end_line: None,

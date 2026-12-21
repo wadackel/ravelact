@@ -92,6 +92,12 @@ impl FindingTag {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Location {
     pub path: PathBuf,
+    /// The artifact `uri` alone, when `path` was formed by joining it onto a
+    /// `uriBaseId`. The base may be an absolute path from the machine that ran
+    /// the scanner, so the resolver falls back to this when `path` lies
+    /// outside the repository.
+    #[serde(skip)]
+    pub unbased_path: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
