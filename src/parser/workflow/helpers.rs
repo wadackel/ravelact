@@ -145,7 +145,7 @@ pub(super) fn parse_permissions(
                 let Some(key_str) = as_str(k) else { continue };
                 let Some(val_str) = as_str(v) else { continue };
 
-                let scope_key = parse_scope_key(key_str).unwrap_or_else(|| {
+                let scope_key = ScopeKey::known_from_str(key_str).unwrap_or_else(|| {
                     diags.push(ParseDiagnostic {
                         file: file.to_path_buf(),
                         line: k.span.start.line(),
@@ -174,32 +174,6 @@ pub(super) fn parse_permissions(
             }
             Some(Permissions::Scopes(scopes))
         }
-        _ => None,
-    }
-}
-
-/// Map a YAML permissions scope key string to a typed [`ScopeKey`].
-/// Returns `None` for unrecognized keys (caller emits a diagnostic and uses
-/// [`ScopeKey::Unknown`]).
-fn parse_scope_key(s: &str) -> Option<ScopeKey> {
-    match s {
-        "actions" => Some(ScopeKey::Actions),
-        "artifact-metadata" => Some(ScopeKey::ArtifactMetadata),
-        "attestations" => Some(ScopeKey::Attestations),
-        "checks" => Some(ScopeKey::Checks),
-        "contents" => Some(ScopeKey::Contents),
-        "deployments" => Some(ScopeKey::Deployments),
-        "discussions" => Some(ScopeKey::Discussions),
-        "id-token" => Some(ScopeKey::IdToken),
-        "issues" => Some(ScopeKey::Issues),
-        "models" => Some(ScopeKey::Models),
-        "packages" => Some(ScopeKey::Packages),
-        "pages" => Some(ScopeKey::Pages),
-        "pull-requests" => Some(ScopeKey::PullRequests),
-        "repository-projects" => Some(ScopeKey::RepositoryProjects),
-        "security-events" => Some(ScopeKey::SecurityEvents),
-        "statuses" => Some(ScopeKey::Statuses),
-        "vulnerability-alerts" => Some(ScopeKey::VulnerabilityAlerts),
         _ => None,
     }
 }
