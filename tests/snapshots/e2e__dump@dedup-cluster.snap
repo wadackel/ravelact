@@ -30,7 +30,7 @@ expression: projection
       "subpath": null
     }
   ],
-  "schema_version": 14,
+  "schema_version": 15,
   "workflows": [
     {
       "id": ".github/workflows/a.yml",
