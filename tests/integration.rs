@@ -3744,6 +3744,30 @@ fn orphans_markdown_keeps_table_shape_for_pipe_and_backtick_names() {
 }
 
 #[test]
+fn trace_markdown_escapes_event_name_in_summary_line() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    special_name_estate(tmp.path());
+    let assert = run(tmp.path(), &["trace", "pu`sh", "--format", "markdown"]).success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.contains("No entry-point matches found for <code>pu&#96;sh</code>."),
+        "unescaped event in empty trace: {stdout}"
+    );
+}
+
+#[test]
+fn trace_markdown_escapes_event_name_when_entries_match() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    special_name_estate(tmp.path());
+    let assert = run(tmp.path(), &["trace", "push", "--format", "markdown"]).success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.contains("found for <code>push</code>."),
+        "summary line not a code element: {stdout}"
+    );
+}
+
+#[test]
 fn impact_markdown_keeps_table_shape_for_pipe_names() {
     let tmp = tempfile::tempdir().expect("tempdir");
     special_name_estate(tmp.path());
