@@ -1,6 +1,6 @@
 use crate::ir::*;
 use crate::parser::action::parse_action;
-use crate::parser::workflow::parse_workflow;
+use crate::parser::workflow::{parse_workflow, EmptyDocument};
 use anyhow::{Context, Result};
 use globset::GlobSet;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,10 +35,13 @@ pub struct RebuildStats {
 pub struct RebuildResult {
     pub ir: Ir,
     pub stats: RebuildStats,
-    /// Non-fatal diagnostics surfaced by `parse_workflow` for files that were
-    /// reparsed (not reused from cache). Cached workflows do not contribute
-    /// fresh diagnostics — their annotations live on the IR itself, so `wiring`
-    /// can still re-derive Dangling findings from the cached IR.
+    /// Non-fatal diagnostics surfaced by `parse_workflow` / `parse_action` for
+    /// files that were reparsed (not reused from cache), plus one per file
+    /// skipped because it could not be parsed (an empty workflow, a broken
+    /// `action.yaml`). Cached workflows do not contribute fresh diagnostics —
+    /// their annotations live on the IR itself, so `wiring` can still
+    /// re-derive Dangling findings from the cached IR. Skipped files never
+    /// enter the cache, so they are reparsed and reported on every run.
     pub diagnostics: Vec<ParseDiagnostic>,
 }
 
@@ -105,11 +108,19 @@ pub fn rebuild_ir_from_inventory(
             }
         }
 
-        let (wf, diags) = parse_workflow(path, &inventory.root)
-            .with_context(|| format!("parse workflow {}", path.display()))?;
-        stats.reparsed_workflows += 1;
-        diagnostics.extend(diags);
-        workflows.push(wf);
+        match parse_workflow(path, &inventory.root) {
+            Ok((wf, diags)) => {
+                stats.reparsed_workflows += 1;
+                diagnostics.extend(diags);
+                workflows.push(wf);
+            }
+            Err(err) if err.is::<EmptyDocument>() => {
+                diagnostics.push(skipped_file_diagnostic(path, "workflow", &err));
+            }
+            Err(err) => {
+                return Err(err.context(format!("parse workflow {}", path.display())));
+            }
+        }
     }
 
     let mut actions = Vec::new();
@@ -128,7 +139,7 @@ pub fn rebuild_ir_from_inventory(
                 diagnostics.extend(diags);
                 actions.push(action);
             }
-            Err(err) => eprintln!("warn: parse action {}: {err}", path.display()),
+            Err(err) => diagnostics.push(skipped_file_diagnostic(path, "action", &err)),
         }
     }
 
@@ -147,6 +158,22 @@ pub fn rebuild_ir_from_inventory(
         stats,
         diagnostics,
     })
+}
+
+/// Diagnostic for a source file left out of the IR because it failed to
+/// parse. The message carries the whole error chain (`{:#}`) so the YAML
+/// cause is not lost, and the line comes from the YAML scanner when it
+/// located the error.
+fn skipped_file_diagnostic(path: &Path, kind: &str, err: &anyhow::Error) -> ParseDiagnostic {
+    let line = err
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<saphyr::ScanError>())
+        .map_or(1, |scan| scan.marker().line());
+    ParseDiagnostic {
+        file: path.to_path_buf(),
+        line,
+        message: format!("{kind} skipped: {err:#}"),
+    }
 }
 
 fn collect_workflow_files(root: &Path) -> Result<Vec<PathBuf>> {
@@ -333,6 +360,74 @@ mod tests {
             builder.add(Glob::new(pat).unwrap());
         }
         builder.build().unwrap()
+    }
+
+    #[test]
+    fn unparseable_files_become_diagnostics_and_the_rest_is_built() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        write(
+            &root.join(".github/workflows/good.yml"),
+            "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n",
+        );
+        write(&root.join(".github/workflows/disabled.yml"), "# on: push\n");
+        write(
+            &root.join(".github/actions/bad/action.yml"),
+            "name: [unclosed\n",
+        );
+
+        let inventory = discover_sources(root, &GlobSet::empty()).unwrap();
+        let result = rebuild_ir_from_inventory(&inventory, None, &BTreeSet::new()).unwrap();
+
+        let ids: Vec<&str> = result
+            .ir
+            .workflows
+            .iter()
+            .map(|w| w.id.0.as_str())
+            .collect();
+        assert_eq!(ids, vec![".github/workflows/good.yml"]);
+        assert!(result.ir.actions.is_empty());
+
+        let mut diags: Vec<(String, usize, String)> = result
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let rel = d.file.strip_prefix(&inventory.root).unwrap();
+                (
+                    crate::parser::workflow::path_to_forward(rel),
+                    d.line,
+                    d.message.clone(),
+                )
+            })
+            .collect();
+        diags.sort();
+        assert_eq!(diags.len(), 2, "{diags:?}");
+        assert_eq!(diags[0].0, ".github/actions/bad/action.yml");
+        assert_eq!(diags[0].1, 2, "line comes from the YAML scanner");
+        assert!(
+            diags[0].2.starts_with("action skipped: parse YAML ")
+                && diags[0].2.contains("while parsing a flow sequence"),
+            "the YAML cause is kept: {}",
+            diags[0].2
+        );
+        assert_eq!(
+            (diags[1].0.as_str(), diags[1].1, diags[1].2.as_str()),
+            (
+                ".github/workflows/disabled.yml",
+                1,
+                "workflow skipped: empty YAML document"
+            )
+        );
+    }
+
+    #[test]
+    fn malformed_workflow_yaml_still_aborts() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        write(&root.join(".github/workflows/bad.yml"), "jobs: [unclosed\n");
+        let inventory = discover_sources(root, &GlobSet::empty()).unwrap();
+        let err = rebuild_ir_from_inventory(&inventory, None, &BTreeSet::new()).unwrap_err();
+        assert!(format!("{err:#}").starts_with("parse workflow "), "{err:#}");
     }
 
     #[test]

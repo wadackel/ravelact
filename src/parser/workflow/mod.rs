@@ -2,7 +2,7 @@ use crate::ir::*;
 use crate::parser::annotations::{
     attach_annotations, collect_block_scalar_ranges, scan_ravelact_comments,
 };
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use saphyr::{LoadableYamlNode, MarkedYaml};
 use std::path::Path;
 
@@ -26,16 +26,31 @@ use helpers::{
 use jobs_steps::parse_jobs;
 use triggers::parse_on;
 
+/// The workflow file holds no YAML document: it is empty or every line is a
+/// comment. Returned by [`parse_workflow`] so the IR builder can skip such a
+/// file instead of aborting the run.
+#[derive(Debug)]
+pub struct EmptyDocument;
+
+impl std::fmt::Display for EmptyDocument {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("empty YAML document")
+    }
+}
+
+impl std::error::Error for EmptyDocument {}
+
 /// Parse a workflow YAML file at `path` into a [`Workflow`] IR node along with
 /// any non-fatal diagnostics surfaced during parsing.
+///
+/// A file with no YAML document fails with [`EmptyDocument`] as the root
+/// error, which callers can test with `err.is::<EmptyDocument>()`.
 pub fn parse_workflow(path: &Path, root: &Path) -> Result<(Workflow, Vec<ParseDiagnostic>)> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("read workflow {}", path.display()))?;
     let mut docs = MarkedYaml::load_from_str(&raw)
         .with_context(|| format!("parse YAML {}", path.display()))?;
-    let doc = docs
-        .pop()
-        .ok_or_else(|| anyhow!("empty YAML document: {}", path.display()))?;
+    let doc = docs.pop().ok_or(EmptyDocument)?;
 
     let id = WorkflowId(rel_id(path, root)?);
     let source = SourcePos {
@@ -52,7 +67,7 @@ pub fn parse_workflow(path: &Path, root: &Path) -> Result<(Workflow, Vec<ParseDi
 
     let mut diagnostics: Vec<ParseDiagnostic> = Vec::new();
     let permissions = parse_permissions(get_field(&doc, "permissions"), &mut diagnostics, path);
-    let jobs = parse_jobs(get_field(&doc, "jobs"), &id, &mut diagnostics, path)?;
+    let jobs = parse_jobs(get_field(&doc, "jobs"), &id, &mut diagnostics, path);
 
     let triggers = parse_on(get_field(&doc, "on"), path, &mut diagnostics);
 
