@@ -8,4 +8,4 @@ expression: out
 
 | Score | Length | Occurrences | First citation |
 |---:|---:|---:|---|
-| 6 | 3 | 3 | `.github/workflows/a.yml:build:0..3` |
+| 6 | 3 | 3 | <code>.github/workflows/a.yml:build:0..3</code> |

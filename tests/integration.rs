@@ -553,7 +553,7 @@ fn impact_markdown_renders_workflow_table() {
         "missing table header: {stdout}"
     );
     assert!(
-        stdout.contains("| workflow | `.github/workflows/ci.yml` |"),
+        stdout.contains("| workflow | <code>.github/workflows/ci.yml</code> |"),
         "missing ci.yml workflow row: {stdout}"
     );
     assert!(
@@ -3715,4 +3715,87 @@ fn trace_branch_star_does_not_cross_slash() {
 
     assert_traced(root, &["--branch", "feature/a"], &all, &all);
     assert_traced(root, &["--branch", "feature/a/b"], &all, &[]);
+}
+
+const NOOP_REUSABLE: &str =
+    "on: workflow_call\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n";
+
+fn special_name_estate(root: &Path) {
+    write_at(&root.join(".github/workflows/or|ph`an.yaml"), NOOP_REUSABLE);
+    write_at(&root.join(".github/workflows/leaf.yaml"), NOOP_REUSABLE);
+    write_at(
+        &root.join(".github/workflows/caller|x.yaml"),
+        "on: push\njobs:\n  a:\n    uses: ./.github/workflows/leaf.yaml\n",
+    );
+}
+
+#[test]
+fn orphans_markdown_keeps_table_shape_for_pipe_and_backtick_names() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    special_name_estate(tmp.path());
+    let assert = run(tmp.path(), &["orphans", "--format", "markdown"]).success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.contains(
+            "| reusable-workflow | <code>.github/workflows/or&#124;ph&#96;an.yaml</code> | unused |"
+        ),
+        "unescaped orphan row: {stdout}"
+    );
+}
+
+#[test]
+fn impact_markdown_keeps_table_shape_for_pipe_names() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    special_name_estate(tmp.path());
+    let assert = run(
+        tmp.path(),
+        &[
+            "impact",
+            ".github/workflows/leaf.yaml",
+            "--format",
+            "markdown",
+        ],
+    )
+    .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.contains("| workflow | <code>.github/workflows/caller&#124;x.yaml</code> |"),
+        "unescaped impact row: {stdout}"
+    );
+}
+
+#[test]
+fn markdown_findings_section_is_a_nested_list_with_escaped_text() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    special_name_estate(tmp.path());
+    let sarif = tmp.path().join("f.sarif");
+    write_at(
+        &sarif,
+        r#"{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"zizmor"}},"results":[
+{"ruleId":"zizmor/a|b`c_d","level":"warning","message":{"text":"one"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":".github/workflows/or|ph`an.yaml"},"region":{"startLine":1}}}]},
+{"ruleId":"zizmor/second","level":"warning","message":{"text":"two"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":".github/workflows/or|ph`an.yaml"},"region":{"startLine":3}}}]}
+]}]}"#,
+    );
+    let assert = run(
+        tmp.path(),
+        &[
+            "orphans",
+            "--format",
+            "markdown",
+            "--findings",
+            sarif.to_str().unwrap(),
+            "--show-findings",
+        ],
+    )
+    .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.ends_with(
+            "#### Findings on orphans (prefer deletion)\n\n\
+- <code>.github/workflows/or&#124;ph&#96;an.yaml</code>\n  \
+- \\[zizmor/medium\\] a\\|b\\`c\\_d (L1)\n  \
+- \\[zizmor/medium\\] second (L3)\n"
+        ),
+        "findings are not a nested escaped list: {stdout}"
+    );
 }

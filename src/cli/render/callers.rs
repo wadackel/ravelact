@@ -84,7 +84,7 @@ pub(in crate::cli) fn run(
                 }
             }
             if findings.show_findings {
-                let body = findings_overlay::render_scoped_findings(
+                let body = findings_overlay::render_scoped_findings_markdown(
                     &grouped,
                     &combined_scope,
                     findings.show_priority,

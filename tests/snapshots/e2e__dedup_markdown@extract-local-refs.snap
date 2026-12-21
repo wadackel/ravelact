@@ -8,4 +8,4 @@ expression: out
 
 | Cluster | Representative | Members | Triggers differ |
 |---|---|---:|---|
-| #0 | `.github/workflows/b.yml` | 2 | false |
+| #0 | <code>.github/workflows/b.yml</code> | 2 | false |

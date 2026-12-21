@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use crate::cli::render::findings_overlay::{self, NodeKey};
 use crate::cli::{build_or_load, FindingsArgs, ReportFormat};
+use crate::markdown;
 
 pub(in crate::cli) fn run(
     root: &std::path::Path,
@@ -39,7 +40,14 @@ pub(in crate::cli) fn run(
         )
         .collect();
     let findings_body = if findings.show_findings {
-        findings_overlay::render_scoped_findings(&grouped, &scope, findings.show_priority)
+        match format {
+            ReportFormat::Markdown => findings_overlay::render_scoped_findings_markdown(
+                &grouped,
+                &scope,
+                findings.show_priority,
+            ),
+            _ => findings_overlay::render_scoped_findings(&grouped, &scope, findings.show_priority),
+        }
     } else {
         String::new()
     };
@@ -99,21 +107,35 @@ fn render_result(
                 writeln!(out, "| Kind | Target | Detail |")?;
                 writeln!(out, "|---|---|---|")?;
                 for wf in &unused_workflows {
-                    writeln!(out, "| reusable-workflow | `{}` | unused |", wf.0)?;
+                    writeln!(
+                        out,
+                        "| reusable-workflow | {} | unused |",
+                        markdown::code_cell(&wf.0)
+                    )?;
                 }
                 for (id, kind) in &unused_actions {
                     writeln!(
                         out,
-                        "| local-action-{} | `{}` | unused |",
+                        "| local-action-{} | {} | unused |",
                         kind.label(),
-                        id.0
+                        markdown::code_cell(&id.0)
                     )?;
                 }
                 for (target, name) in &unreferenced_inputs {
-                    writeln!(out, "| input | `{target}` | `{name}` |")?;
+                    writeln!(
+                        out,
+                        "| input | {} | {} |",
+                        markdown::code_cell(target),
+                        markdown::code_cell(name)
+                    )?;
                 }
                 for (target, name) in &unused_outputs {
-                    writeln!(out, "| output | `{target}` | `{name}` |")?;
+                    writeln!(
+                        out,
+                        "| output | {} | {} |",
+                        markdown::code_cell(target),
+                        markdown::code_cell(name)
+                    )?;
                 }
             }
             if !findings_body.is_empty() {
@@ -302,11 +324,11 @@ mod tests {
 
 | Kind | Target | Detail |
 |---|---|---|
-| reusable-workflow | `.github/workflows/reuse.yml` | unused |
-| local-action-composite | `.github/actions/build` | unused |
-| local-action-javascript | `.github/actions/notify` | unused |
-| input | `.github/workflows/reuse.yml` | `config-path` |
-| output | `.github/actions/build` | `artifact-path` |
+| reusable-workflow | <code>.github/workflows/reuse.yml</code> | unused |
+| local-action-composite | <code>.github/actions/build</code> | unused |
+| local-action-javascript | <code>.github/actions/notify</code> | unused |
+| input | <code>.github/workflows/reuse.yml</code> | <code>config-path</code> |
+| output | <code>.github/actions/build</code> | <code>artifact-path</code> |
 "
         );
     }
