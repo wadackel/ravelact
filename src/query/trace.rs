@@ -809,6 +809,7 @@ mod tests {
                             host: Some("ghcr.io".into()),
                             image: "acme/build".into(),
                             tag: Some("1.2.3".into()),
+                            digest: None,
                         }),
                         TraceNode::Annotated {
                             verb: AnnotationVerb::Dispatches,
@@ -1490,6 +1491,7 @@ mod tests {
                         host: None,
                         image: "alpine".into(),
                         tag: Some("3.8".into()),
+                        digest: None,
                     })),
                     run: None,
                     run_line: None,

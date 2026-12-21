@@ -75,6 +75,27 @@ describe("formatNodeLabel", () => {
     });
   });
 
+  it("docker with digest only → subtitle '@digest'", () => {
+    expect(formatNodeLabel("docker", "img@sha256:abcdef0123")).toEqual({
+      name: "img",
+      subtitle: "@sha256:abcdef0123",
+    });
+  });
+
+  it("docker with tag and digest → subtitle ':tag@digest'", () => {
+    expect(formatNodeLabel("docker", "ghcr.io/o/img:1.2@sha256:abcdef0123")).toEqual({
+      name: "ghcr.io/o/img",
+      subtitle: ":1.2@sha256:abcdef0123",
+    });
+  });
+
+  it("docker with registry port and digest → port is not a tag", () => {
+    expect(formatNodeLabel("docker", "localhost:5000/img@sha256:abcdef0123")).toEqual({
+      name: "localhost:5000/img",
+      subtitle: "@sha256:abcdef0123",
+    });
+  });
+
   it("docker without ':' → subtitle 'docker'", () => {
     expect(formatNodeLabel("docker", "node")).toEqual({
       name: "node",

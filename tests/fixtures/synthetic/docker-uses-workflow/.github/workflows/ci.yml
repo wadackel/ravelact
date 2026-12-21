@@ -10,3 +10,5 @@ jobs:
       - uses: docker://alpine:3.20
         with:
           args: echo hi
+      - uses: docker://img@sha256:abcdef0123
+      - uses: docker://ghcr.io/o/img:1.2@sha256:abcdef0123

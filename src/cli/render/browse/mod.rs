@@ -2954,6 +2954,7 @@ mod tests {
                         host: None,
                         image: "alpine".to_string(),
                         tag: Some("3".to_string()),
+                        digest: None,
                     }),
                     TraceNode::Cycle(CycleTarget::Workflow(WorkflowId(
                         ".github/workflows/loop.yml".to_string(),

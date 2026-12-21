@@ -415,6 +415,9 @@ impl EventKind {
                 "demilestoned",
                 "typed",
                 "untyped",
+                "field_added",
+                "field_removed",
+                "status_changed",
             ]),
             EventKind::Label => Some(&["created", "edited", "deleted"]),
             EventKind::MergeGroup => Some(&["checks_requested"]),
@@ -968,7 +971,7 @@ pub enum UsesRef {
         subpath: Option<String>,
         gitref: String,
     },
-    /// `docker://[host/]image[:tag]` — Docker Hub or registry container action.
+    /// `docker://[host/]image[:tag][@digest]` — Docker Hub or registry container action.
     Docker(DockerRef),
 }
 
@@ -1197,10 +1200,11 @@ pub enum Permissions {
     Scopes(BTreeMap<ScopeKey, ScopeAccess>),
 }
 
-/// Structured form of a `docker://[host/]image[:tag]` action reference.
+/// Structured form of a `docker://[host/]image[:tag][@digest]` action reference.
 ///
 /// - `host` is `None` for Docker Hub images (e.g. `docker://alpine:3.8`).
 /// - `tag` is `None` when the URI omits the tag (e.g. `docker://ghcr.io/owner/image`).
+/// - `digest` is the content digest after `@` (e.g. `sha256:abc...`), `None` when unpinned.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DockerRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1208,10 +1212,12 @@ pub struct DockerRef {
     pub image: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 impl DockerRef {
-    /// Format as `[host/]image[:tag]` for display purposes.
+    /// Format as `[host/]image[:tag][@digest]` for display purposes.
     pub fn display_str(&self) -> String {
         let host_prefix = self
             .host
@@ -1223,7 +1229,12 @@ impl DockerRef {
             .as_deref()
             .map(|t| format!(":{t}"))
             .unwrap_or_default();
-        format!("{}{}{}", host_prefix, self.image, tag_suffix)
+        let digest_suffix = self
+            .digest
+            .as_deref()
+            .map(|d| format!("@{d}"))
+            .unwrap_or_default();
+        format!("{host_prefix}{}{tag_suffix}{digest_suffix}", self.image)
     }
 }
 
@@ -1653,6 +1664,11 @@ mod tests {
             "unlocked",
             "milestoned",
             "demilestoned",
+            "typed",
+            "untyped",
+            "field_added",
+            "field_removed",
+            "status_changed",
         ] {
             assert!(allowed.contains(t), "missing type: {t}");
         }

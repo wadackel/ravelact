@@ -637,15 +637,16 @@ struct ExtWfKey {
     gitref: String,
 }
 
-/// Key for a Docker container action ref (`uses: docker://[host/]image[:tag]`).
+/// Key for a Docker container action ref (`uses: docker://[host/]image[:tag][@digest]`).
 /// Mirrors `ExtKey` for the canonical-node + edge rendering path; uniqueness
-/// comes from the full (host, image, tag) tuple so registry-distinct images
+/// comes from the full (host, image, tag, digest) tuple so registry-distinct images
 /// remain distinct nodes in the rendered graph.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct DockerKey {
     host: Option<String>,
     image: String,
     tag: Option<String>,
+    digest: Option<String>,
 }
 
 impl DockerKey {
@@ -654,16 +655,18 @@ impl DockerKey {
             host: d.host.clone(),
             image: d.image.clone(),
             tag: d.tag.clone(),
+            digest: d.digest.clone(),
         }
     }
 
     /// Reuse `DockerRef::display_str()` so `graph` and `trace` cannot drift on
-    /// Docker label format (`{host/}{image}{:tag}`).
+    /// Docker label format (`{host/}{image}{:tag}{@digest}`).
     fn display_str(&self) -> String {
         DockerRef {
             host: self.host.clone(),
             image: self.image.clone(),
             tag: self.tag.clone(),
+            digest: self.digest.clone(),
         }
         .display_str()
     }
@@ -1001,6 +1004,7 @@ mod tests {
                                 host: None,
                                 image: "alpine".into(),
                                 tag: Some("3".into()),
+                                digest: None,
                             })),
                         ),
                     ],
