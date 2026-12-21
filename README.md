@@ -180,7 +180,7 @@ For a full development setup (Nix dev shell, `just` recipes, snapshot tests), se
 
 `ravelact` ships an [AgentSkill](https://agentskills.io/specification) under [`skills/ravelact/`](./skills/ravelact/) that teaches AI coding agents (GitHub Copilot, Claude Code, Cursor, Codex, Gemini CLI, and many more) **which command fits which question** and **how to interpret each output format** — so you can ask "who calls this reusable workflow?" or "what runs on push?" and the agent picks the right `ravelact` invocation automatically.
 
-The skill itself is a thin wrapper: the guidance lives in the binary and is printed by `ravelact skill` (an overview and the topic list) and `ravelact skill <topic>` (one command, or a guide such as `findings`). Agents therefore always read the guidance for the `ravelact` version they run, and the skill needs the binary on `PATH`.
+The skill itself is a thin wrapper: the guidance lives in the binary and is printed by `ravelact skill get <name>...`: `overview` (conventions, exit codes, and the topic list), one command, or a guide such as `findings`. `ravelact skill list` prints the topic list alone. Agents therefore always read the guidance for the `ravelact` version they run, and the skill needs the binary on `PATH`.
 
 ### Install the skill (recommended)
 
@@ -197,7 +197,7 @@ Run `gh skill install --help` for the full list of supported `--agent` values.
 
 ### Install from a local checkout (for skill development)
 
-The guidance is the Markdown under [`src/cli/skill/`](./src/cli/skill/), embedded at build time. Edit it and check the output with `cargo run -- skill <topic>`. To have an agent pick up the wrapper from the local working tree instead of the published repo:
+The guidance is the Markdown under [`src/cli/skill/`](./src/cli/skill/), embedded at build time. Edit it and check the output with `cargo run -- skill get <topic>`. To have an agent pick up the wrapper from the local working tree instead of the published repo:
 
 ```sh
 gh skill install ./skills/ravelact ravelact --from-local --agent claude-code --scope user --force
@@ -277,7 +277,7 @@ wf_1 --> extwf_0
 | `build` | Other | Build IR and persist the cache | 0 |
 | `browse` | Other | Launch local server and render the workflow graph in a browser | 0 |
 | `completion <shell>` | Other | Print shell-completion setup snippet (bash / zsh / fish) | 0 |
-| `skill [<topic>]` | Other | Print agent-facing usage guidance (overview, or one topic) | 0 |
+| `skill list` / `skill get <name>...` | Other | Print agent-facing usage guidance (topic list, or the named pages) | 0 |
 
 ### Global flags
 

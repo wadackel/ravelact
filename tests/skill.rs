@@ -17,15 +17,15 @@ fn bin() -> Command {
 }
 
 #[test]
-fn skill_without_topic_prints_overview_and_topic_list() {
-    let out = bin().arg("skill").output().unwrap();
-    assert!(out.status.success(), "skill should succeed");
+fn skill_get_overview_prints_overview_and_topic_list() {
+    let out = bin().args(["skill", "get", "overview"]).output().unwrap();
+    assert!(out.status.success(), "skill get overview should succeed");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.starts_with("# ravelact\n"),
         "overview heading: {stdout}"
     );
-    for topic in ["callers", "findings", "recipes"] {
+    for topic in ["overview", "callers", "findings", "recipes"] {
         assert!(
             stdout.contains(&format!("`{topic}`")),
             "topic list should name {topic}: {stdout}"
@@ -34,25 +34,53 @@ fn skill_without_topic_prints_overview_and_topic_list() {
 }
 
 #[test]
-fn skill_with_topic_prints_that_topic() {
-    let out = bin().args(["skill", "impact"]).output().unwrap();
-    assert!(out.status.success(), "skill impact should succeed");
+fn skill_list_prints_the_topic_list_that_ends_the_overview() {
+    let list = bin().args(["skill", "list"]).output().unwrap();
+    assert!(list.status.success(), "skill list should succeed");
+    let list = String::from_utf8_lossy(&list.stdout);
+    assert!(list.starts_with("## Topics\n"), "list heading: {list}");
+    let overview = bin().args(["skill", "get", "overview"]).output().unwrap();
+    let overview = String::from_utf8_lossy(&overview.stdout);
+    assert!(overview.ends_with(&*list), "overview: {overview}");
+}
+
+#[test]
+fn skill_get_prints_each_named_topic_in_order() {
+    let out = bin()
+        .args(["skill", "get", "impact", "callers", "impact"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "skill get should succeed");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.starts_with("# `impact`\n"),
-        "impact heading: {stdout}"
+    let headings: Vec<&str> = stdout
+        .split("\n---\n")
+        .map(|page| page.lines().next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        headings,
+        ["# `impact`", "# `callers <target>...`", "# `impact`"]
     );
 }
 
 #[test]
-fn skill_with_unknown_topic_is_a_usage_error_listing_topics() {
-    let out = bin().args(["skill", "nope"]).output().unwrap();
+fn skill_get_with_unknown_topic_is_a_usage_error_listing_topics() {
+    let out = bin().args(["skill", "get", "nope"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2), "unknown topic exits 2");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("possible values") && stderr.contains("callers"),
+        stderr.contains("possible values") && stderr.contains("overview"),
         "stderr should list topics: {stderr}"
     );
+}
+
+#[test]
+fn skill_without_action_or_name_is_a_usage_error() {
+    for args in [&["skill"][..], &["skill", "get"], &["skill", "impact"]] {
+        let out = bin().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} exits 2");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Usage:"), "{args:?} prints usage: {stderr}");
+    }
 }
 
 #[test]
@@ -60,7 +88,7 @@ fn skill_runs_outside_a_repository() {
     let dir = tempfile::tempdir().unwrap();
     let out = bin()
         .current_dir(dir.path())
-        .args(["skill", "findings"])
+        .args(["skill", "get", "findings"])
         .output()
         .unwrap();
     assert!(out.status.success(), "skill should not need a repository");

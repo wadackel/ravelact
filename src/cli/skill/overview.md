@@ -18,21 +18,21 @@ cache is created by `build` and refreshed automatically by other commands.
 Trigger this skill when the user is working with GitHub Actions workflows and
 asks about any of the following:
 
-- "What runs when this PR is opened / on push?" → `ravelact skill trace`.
-- "Which trigger events exist in this repo?" → `ravelact skill triggers`.
-- "Who calls this reusable workflow / local action?" → `ravelact skill callers`.
-- "If I change file X, which entry-point workflows are affected?" → `ravelact skill impact`.
-- "Are there unused workflows / actions / inputs / outputs?" → `ravelact skill orphans`.
+- "What runs when this PR is opened / on push?" → `ravelact skill get trace`.
+- "Which trigger events exist in this repo?" → `ravelact skill get triggers`.
+- "Who calls this reusable workflow / local action?" → `ravelact skill get callers`.
+- "If I change file X, which entry-point workflows are affected?" → `ravelact skill get impact`.
+- "Are there unused workflows / actions / inputs / outputs?" → `ravelact skill get orphans`.
 - "Are permissions / secrets propagated correctly across reusable-workflow chains?"
-  → `ravelact skill permissions` or `ravelact skill secrets`.
+  → `ravelact skill get permissions` or `ravelact skill get secrets`.
 - "Show me duplicated step sequences I could extract into a composite action."
-  → `ravelact skill extract`.
-- "Are these workflows near-duplicates of each other?" → `ravelact skill dedup`.
-- "Render the call graph as a diagram." → `ravelact skill graph` (Mermaid).
-- "Give me the IR as JSON for a custom query." → `ravelact skill dump`.
-- Any consistency question about the workflow estate's wiring → `ravelact skill wiring`.
+  → `ravelact skill get extract`.
+- "Are these workflows near-duplicates of each other?" → `ravelact skill get dedup`.
+- "Render the call graph as a diagram." → `ravelact skill get graph` (Mermaid).
+- "Give me the IR as JSON for a custom query." → `ravelact skill get dump`.
+- Any consistency question about the workflow estate's wiring → `ravelact skill get wiring`.
 - "Where do the zizmor / actionlint findings sit in the call graph?" → overlay a
-  SARIF report with `--findings` (see `ravelact skill findings`).
+  SARIF report with `--findings` (see `ravelact skill get findings`).
 
 ## Setup
 
@@ -41,8 +41,8 @@ Install the `ravelact` binary from a release or local build, then invoke it as
 any session should be `build` to populate the IR cache under
 `${XDG_STATE_HOME:-$HOME/.local/state}/ravelact/` (subsequent commands reuse
 the cache automatically).
-Run `ravelact skill <topic>` for a command's flags, examples, and output before
-invoking it.
+Run `ravelact skill get <topic>` for a command's flags, examples, and output
+before invoking it.
 
 ```sh
 ravelact build --root .
