@@ -459,7 +459,7 @@ WORKFLOWS
 
 #### `orphans`
 
-Declared-but-unused report. Four kinds in one pass: reusable workflows / local actions (composite / JavaScript / Docker) that nothing references; declared inputs that the callee body never references; declared outputs that no caller consumes via `needs.<job>.outputs.<X>` or `steps.<id>.outputs.<X>`. Local-action rows are tagged with the kind (`local-action-composite` / `local-action-javascript` / `local-action-docker`) in text output and as `{"id": ..., "kind": "composite|javascript|docker"}` objects under the `actions` key in JSON. Always exits 0.
+Declared-but-unused report. Four kinds in one pass: reusable workflows / local actions (composite / JavaScript / Docker) that nothing references; declared inputs that the callee body never references; declared outputs that no caller consumes via `needs.<job>.outputs.<X>` or `steps.<id>.outputs.<X>` (a composite output is read by a step of the same job only, and a workflow output counts when the caller forwards it through `jobs.<job>.outputs.<X>` in its own `on.workflow_call.outputs`). Local-action rows are tagged with the kind (`local-action-composite` / `local-action-javascript` / `local-action-docker`) in text output and as `{"id": ..., "kind": "composite|javascript|docker"}` objects under the `actions` key in JSON. Always exits 0.
 
 ```sh
 ravelact orphans
