@@ -485,8 +485,8 @@ javascript  .
 - **Exit code**: always `0` (informational). `orphans` is hygiene reporting; CI gating is intentionally not coupled to its findings.
 - **JS / Docker actions**: `runs.using: node*` and `runs.using: docker` skip the input-reference scan because their `inputs:` are consumed outside YAML (by JS / Docker code). Only `runs.using: composite` actions participate.
 - **`workflow_dispatch`-only workflows**: excluded from declared-input / declared-output detection. Only workflows that expose a `workflow_call` signature are scanned.
-- **Expression scanning**: only references inside `${{ ... }}` blocks count. Dynamic accesses such as `${{ inputs[var] }}` cause the `unreferenced_inputs` detection to bail out conservatively (no false positives — but no warning if the dynamic key is itself a typo).
-- **Step-level `env:` is scanned**, but **job-level `env:` and workflow-level top-level `env:` are not**. References that appear only at job- or workflow-level `env:` can produce false-positive `unreferenced_inputs` entries.
+- **Expression scanning**: every `${{ ... }}` in any workflow, job, or step value counts (`runs-on`, `strategy`, `container`, a call job's `secrets:`, …), and so does an `if:` condition written without `${{ }}`. Both access forms count (`inputs.x` and `inputs['x']`, `needs.<job>.outputs.x` and `needs.<job>.outputs['x']`), as does an object filter (`needs.*.outputs.x`). Under `on:`, only `workflow_call` input defaults and output values count, since GitHub evaluates nothing else there (a `description` quoting `${{ inputs.x }}` does not count). Text outside `${{ }}`, string literals (`format('inputs.x')`), and other contexts (`github.event.inputs.x`) do not count either.
+- **Dynamic accesses**: an access that may read any name, such as `${{ inputs[var] }}`, `${{ toJSON(inputs) }}`, or `${{ toJSON(needs.<job>.outputs) }}`, counts as a use of every input or output it may read (no false positives, but no warning if the dynamic key is itself a typo).
 - **Caller-side `with:` validation** (missing required inputs, unknown keys, type mismatches, undeclared input references): not in scope. `actionlint` v1.7+ covers those rules cross-file; run it alongside `ravelact`.
 
 </details>
@@ -571,7 +571,7 @@ secrets  no findings
 - **`dropped_at`**: the hop nearest the callee where the trace breaks. With a single drop on the path this is the hop that drops the secret; when several hops drop it, the one closest to the callee is reported. When that hop expects the secret under a different name than the callee declares, the message adds `` expected as `<name>` ``.
 - **Mutually exclusive (a) vs (b)**: for a given secret on a given path, at most one of `MissingSecretPropagation` / `SecretsInheritChainBreak` is emitted. Depth = 1 yields (a); depth ≥ 2 yields (b) regardless of where in the chain the drop occurred.
 - **Documented limitations**:
-  - **Expression-driven `secrets:` values** (e.g. `secrets: ${{ matrix.foo }}`) parse as `SecretsPass::None` and therefore appear as `MissingSecretPropagation`. Known false positive — runtime expression evaluation is out of scope, mirroring how `orphans` bails on dynamic `${{ inputs[var] }}` accesses.
+  - **Expression-driven `secrets:` values** (e.g. `secrets: ${{ matrix.foo }}`) parse as `SecretsPass::None` and therefore appear as `MissingSecretPropagation`. Known false positive — runtime expression evaluation is out of scope, just as `orphans` cannot tell which input a dynamic `${{ inputs[var] }}` access reads.
   - **`${{ secrets.X }}` reference scanning** inside callee bodies is not performed; only `on.workflow_call.secrets[required=true]` declarations participate in (a) and (b).
   - **`on.workflow_call.environment:`** (syntactically invalid per the GHA spec) is the domain of `actionlint`. `secrets` only flags the related runtime hazard — job-level `environment:` in a reusable callee, which silently shadows caller-passed secrets of the same name.
 

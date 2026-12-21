@@ -201,6 +201,14 @@ pub struct Workflow {
     /// Workflow-level `concurrency:` block, if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<Concurrency>,
+    /// Every expression in the workflow outside `jobs:` and `on:`: the body
+    /// of each `${{ ... }}` block in its values, in document order, then
+    /// those in `workflow_call` input defaults and output values, the only
+    /// values under `on:` that GitHub evaluates.
+    /// Reference scans (`orphans`) read this rather than a list of fields,
+    /// so no field that takes an expression is missed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expressions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
 }
@@ -813,6 +821,13 @@ pub struct Job {
     /// Workflow syntax — https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idenvironment
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<JobEnvironment>,
+    /// Every expression in the job outside `steps:` (each step carries its own): the body of each `${{ ... }}` block in
+    /// its values, in document order, and the `if:` condition, which is an
+    /// expression even without `${{ }}`. Reference scans (`orphans`) read
+    /// this rather than a list of fields, so no field that takes an
+    /// expression is missed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expressions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
 }
@@ -956,6 +971,13 @@ pub struct Step {
     /// Source: Workflow syntax — https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_on_error: Option<String>,
+    /// Every expression in the step: the body of each `${{ ... }}` block in
+    /// its values, in document order, and the `if:` condition, which is an
+    /// expression even without `${{ }}`. Reference scans (`orphans`) read
+    /// this rather than a list of fields, so no field that takes an
+    /// expression is missed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expressions: Vec<String>,
     /// Source position of the step's mapping start in the file. The `file` is
     /// the parent workflow or composite action file.
     pub source: SourcePos,
@@ -1325,6 +1347,7 @@ mod tests {
                 file: PathBuf::new(),
                 line: None,
             },
+            expressions: Vec::new(),
             annotations: Vec::new(),
         };
         let json = serde_json::to_string(&step).unwrap();
@@ -1466,6 +1489,7 @@ mod tests {
             defaults: None,
             env: BTreeMap::new(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         };
@@ -1492,6 +1516,7 @@ mod tests {
             defaults: None,
             env: BTreeMap::new(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         };
@@ -1518,6 +1543,7 @@ mod tests {
             defaults: None,
             env: BTreeMap::new(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         };

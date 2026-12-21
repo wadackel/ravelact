@@ -1,3 +1,4 @@
+use crate::expr::{condition_expressions, template_expressions};
 use crate::ir::*;
 use anyhow::{Context, Result};
 use saphyr::{MarkedYaml, Scalar, YamlData};
@@ -201,5 +202,48 @@ pub(super) fn parse_concurrency(value: Option<&MarkedYaml<'_>>) -> Option<Concur
             })
         }
         _ => None,
+    }
+}
+
+/// Every expression in the mapping `node`, skipping the keys in `skip`: the
+/// `${{ ... }}` bodies of each string value at any depth, and the value of a
+/// top-level `if:` key read as a condition (an expression without `${{ }}`).
+///
+/// Workflow syntax — https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idif
+pub(crate) fn collect_expressions(node: &MarkedYaml<'_>, skip: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let YamlData::Mapping(map) = &node.data else {
+        return out;
+    };
+    for (k, v) in map.iter() {
+        match as_str(k) {
+            Some(key) if skip.contains(&key) => {}
+            Some("if") => {
+                if let Some(cond) = as_str(v) {
+                    out.extend(condition_expressions(cond).into_iter().map(String::from));
+                }
+            }
+            _ => push_value_expressions(v, &mut out),
+        }
+    }
+    out
+}
+
+fn push_value_expressions(node: &MarkedYaml<'_>, out: &mut Vec<String>) {
+    match &node.data {
+        YamlData::Value(Scalar::String(s)) => {
+            out.extend(template_expressions(s).into_iter().map(String::from));
+        }
+        YamlData::Mapping(map) => {
+            for (_, v) in map.iter() {
+                push_value_expressions(v, out);
+            }
+        }
+        YamlData::Sequence(items) => {
+            for item in items {
+                push_value_expressions(item, out);
+            }
+        }
+        _ => {}
     }
 }

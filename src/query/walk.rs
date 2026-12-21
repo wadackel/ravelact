@@ -215,6 +215,7 @@ mod tests {
             timeout_minutes: None,
             continue_on_error: None,
             source: empty_pos(),
+            expressions: Vec::new(),
             annotations: anns,
         }
     }
@@ -244,6 +245,7 @@ mod tests {
             concurrency: None,
             container: None,
             services: Default::default(),
+            expressions: Vec::new(),
             annotations: anns,
         }
     }
@@ -260,6 +262,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: anns,
             jobs_end_line: None,
         }

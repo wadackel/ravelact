@@ -438,6 +438,7 @@ mod tests {
             container: None,
             services: BTreeMap::new(),
             environment: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
         }
     }
@@ -467,6 +468,7 @@ mod tests {
             defaults: None,
             env: BTreeMap::new(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         }
@@ -505,6 +507,7 @@ mod tests {
             defaults: None,
             env: BTreeMap::new(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         }

@@ -1,3 +1,4 @@
+use crate::expr::{context_accesses, template_expressions, Segment};
 use crate::ir::*;
 use crate::query::walk::{for_each_outgoing_edge, Edge, Node};
 use serde::Serialize;
@@ -15,14 +16,14 @@ pub struct OrphanResult {
     pub unused_actions: Vec<(ActionId, ActionKind)>,
     /// `(callee_id, input_name)` for declared inputs whose callee body never
     /// references them. Only callees with a `workflow_call` trigger (workflows)
-    /// or `runs.using: composite` (actions) are scanned. Bails out
-    /// conservatively when the callee uses dynamic input access
-    /// (`${{ inputs[var] }}`).
+    /// or `runs.using: composite` (actions) are scanned. An access that may
+    /// read any input (`${{ inputs[var] }}`) counts as a use of every input.
     pub unreferenced_inputs: Vec<(String, String)>,
     /// `(callee_id, output_name)` for declared outputs that no caller
     /// references via `needs.<job>.outputs.<X>` (workflow callees) or
     /// `steps.<id>.outputs.<X>` (composite callees). Only callees that have
-    /// at least one local callsite are scanned.
+    /// at least one local callsite are scanned. Index (`outputs['X']`),
+    /// filter (`needs.*.outputs.X`) and whole-object reads count too.
     pub unused_outputs: Vec<(String, String)>,
 }
 
@@ -109,56 +110,57 @@ pub fn orphans(ir: &Ir) -> OrphanResult {
 
     // Declared-input / declared-output unused-detection scan phase.
     //
-    // Independent of the reachability BFS above (Plan: "BFS の出力に依存しない
-    // 別 scan phase を追加"). The trigger-based filters embedded in
-    // `Workflow::inputs()` / `Workflow::outputs()` (only workflows that declare
-    // `on.workflow_call` expose signature) and the composite-only `kind` check
-    // gate the scan with these constraints:
+    // Independent of the reachability BFS above. The trigger-based filters
+    // embedded in `Workflow::inputs()` / `Workflow::outputs()` (only workflows
+    // that declare `on.workflow_call` expose signature) and the composite-only
+    // `kind` check gate the scan with these constraints:
     //
     // - `workflow_dispatch`-only workflows are excluded (their `inputs()`
     //   returns `None`).
     // - JS / Docker actions skip the input-reference scan
     //   (`!matches!(c.kind, ActionKind::Composite)`).
-    // - Dynamic input access (`${{ inputs[var] }}`) inside a callee body bails
-    //   out conservatively for `unreferenced_inputs` (`scan_input_refs`).
-    // - `step.env` values participate in the expression scan, along with
-    //   workflow- and job-level `env:`, `job.if_expr`, `wf.run_name`,
-    //   workflow / job `concurrency`, `job.environment` (name / url),
-    //   `job.container` and `job.services` (image / options / env). This
-    //   matches the issue #115 / #109 expansion: any string-valued field that
-    //   may carry a `${{ inputs.X }}` expression contributes to the scan,
-    //   without execution-time evaluation.
-    let workflow_exprs: BTreeMap<&str, Vec<String>> = ir
+    // - An access that may read any input (`inputs[var]`, `toJSON(inputs)`)
+    //   counts as a use of every input of that callee.
+    //
+    // The references come from the `expressions` the parser collected for the
+    // workflow, each job and each step (see `Workflow::expressions` for what
+    // `on:` contributes), including `if:` conditions written without `${{ }}`.
+    let workflow_refs: BTreeMap<&str, ExpressionRefs> = ir
         .workflows
         .iter()
-        .map(|w| (w.id.0.as_str(), collect_workflow_expressions(w)))
+        .map(|w| {
+            (
+                w.id.0.as_str(),
+                scan_expressions(&collect_workflow_expressions(w)),
+            )
+        })
         .collect();
-    let composite_exprs: BTreeMap<&str, Vec<String>> = ir
+    let composite_refs: BTreeMap<&str, ExpressionRefs> = ir
         .actions
         .iter()
-        .map(|c| (c.id.0.as_str(), collect_composite_expressions(c)))
+        .map(|c| {
+            (
+                c.id.0.as_str(),
+                scan_expressions(&collect_composite_expressions(c)),
+            )
+        })
         .collect();
+    let no_refs = ExpressionRefs::default();
 
     let mut unreferenced_inputs: Vec<(String, String)> = Vec::new();
     for callee in &ir.workflows {
         let Some(declared) = callee.inputs() else {
             continue;
         };
-        let exprs = workflow_exprs
-            .get(callee.id.0.as_str())
-            .cloned()
-            .unwrap_or_default();
-        unreferenced_inputs.extend(scan_input_refs(declared, &exprs, &callee.id.0));
+        let refs = workflow_refs.get(callee.id.0.as_str()).unwrap_or(&no_refs);
+        unreferenced_inputs.extend(scan_input_refs(declared, refs, &callee.id.0));
     }
     for callee in &ir.actions {
         if !matches!(callee.kind, ActionKind::Composite) {
             continue;
         }
-        let exprs = composite_exprs
-            .get(callee.id.0.as_str())
-            .cloned()
-            .unwrap_or_default();
-        unreferenced_inputs.extend(scan_input_refs(&callee.inputs, &exprs, &callee.id.0));
+        let refs = composite_refs.get(callee.id.0.as_str()).unwrap_or(&no_refs);
+        unreferenced_inputs.extend(scan_input_refs(&callee.inputs, refs, &callee.id.0));
     }
     unreferenced_inputs.sort();
 
@@ -178,7 +180,7 @@ pub fn orphans(ir: &Ir) -> OrphanResult {
             callee,
             outputs,
             &callsites,
-            &workflow_exprs,
+            &workflow_refs,
         ));
     }
     for callee in &ir.actions {
@@ -195,8 +197,8 @@ pub fn orphans(ir: &Ir) -> OrphanResult {
         unused_outputs.extend(detect_unused_composite_outputs(
             callee,
             &callsites,
-            &workflow_exprs,
-            &composite_exprs,
+            &workflow_refs,
+            &composite_refs,
         ));
     }
     unused_outputs.sort();
@@ -227,249 +229,133 @@ enum NodeRef {
 // because their inputs are consumed outside YAML).
 // ---------------------------------------------------------------------------
 
+/// Every expression body in the workflow: workflow-level fields, each job and
+/// each step.
 pub(crate) fn collect_workflow_expressions(wf: &Workflow) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(outputs) = wf.outputs() {
-        for o in outputs {
-            if let Some(v) = o.value.as_ref() {
-                out.push(v.clone());
-            }
-        }
-    }
-    if let Some(s) = wf.run_name.as_ref() {
-        out.push(s.clone());
-    }
-    for v in wf.env.values() {
-        out.push(v.clone());
-    }
-    if let Some(c) = wf.concurrency.as_ref() {
-        push_concurrency(c, &mut out);
-    }
+    let mut out = wf.expressions.clone();
     for job in &wf.jobs {
-        if let Some(s) = job.if_expr.as_ref() {
-            out.push(s.clone());
-        }
-        for v in job.outputs.values() {
-            out.push(v.clone());
-        }
-        for v in job.env.values() {
-            out.push(v.clone());
-        }
-        if let Some(c) = job.concurrency.as_ref() {
-            push_concurrency(c, &mut out);
-        }
-        if let Some(env) = job.environment.as_ref() {
-            out.push(env.name.clone());
-            if let Some(url) = env.url.as_ref() {
-                out.push(url.clone());
-            }
-        }
-        if let Some(container) = job.container.as_ref() {
-            push_container(container, &mut out);
-        }
-        for service in job.services.values() {
-            push_container(service, &mut out);
-        }
-        if let Some(call) = &job.calls_workflow {
-            for v in call.with.values() {
-                out.push(v.clone());
-            }
-        }
+        out.extend(job.expressions.iter().cloned());
         for step in &job.steps {
-            collect_step_expressions(step, &mut out);
+            out.extend(step.expressions.iter().cloned());
         }
     }
     out
 }
 
+/// Every expression body in the composite action: its output values and
+/// each step.
 pub(crate) fn collect_composite_expressions(comp: &LocalAction) -> Vec<String> {
     let mut out = Vec::new();
     for o in &comp.outputs {
         if let Some(v) = o.value.as_ref() {
-            out.push(v.clone());
+            out.extend(template_expressions(v).into_iter().map(String::from));
         }
     }
     for step in &comp.steps {
-        collect_step_expressions(step, &mut out);
+        out.extend(step.expressions.iter().cloned());
     }
     out
 }
 
-fn collect_step_expressions(step: &Step, out: &mut Vec<String>) {
-    if let Some(s) = step.run.as_ref() {
-        out.push(s.clone());
+/// A property name read by an expression, or `Any` when the access may read
+/// any of them (`inputs[var]`, `needs.*`, `toJSON(needs.c.outputs)`).
+/// Names compare ignoring ASCII case, as the rest of the context lookups do.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Key {
+    Any,
+    Name(String),
+}
+
+impl Key {
+    fn of(segment: Option<&Segment>) -> Key {
+        match segment {
+            Some(Segment::Name(n)) => Key::Name(n.to_ascii_lowercase()),
+            _ => Key::Any,
+        }
     }
-    if let Some(s) = step.if_expr.as_ref() {
-        out.push(s.clone());
-    }
-    for v in step.with.values() {
-        out.push(v.clone());
-    }
-    for v in step.env.values() {
-        out.push(v.clone());
-    }
-    if let Some(s) = step.continue_on_error.as_ref() {
-        out.push(s.clone());
+
+    fn matches(&self, name: &str) -> bool {
+        match self {
+            Key::Any => true,
+            Key::Name(n) => n.eq_ignore_ascii_case(name),
+        }
     }
 }
 
-fn push_concurrency(c: &Concurrency, out: &mut Vec<String>) {
-    out.push(c.group.clone());
-    // `cancel_in_progress` is `Option<bool>` on the IR (the parser collapses
-    // both literal booleans and expression strings into a bool when possible);
-    // there is no raw expression carrier here, so nothing to scan.
-}
-
-fn push_container(c: &JobContainer, out: &mut Vec<String>) {
-    out.push(c.image.clone());
-    if let Some(opts) = c.options.as_ref() {
-        out.push(opts.clone());
-    }
-    for v in c.env.values() {
-        out.push(v.clone());
-    }
-    if let Some(creds) = c.credentials.as_ref() {
-        out.push(creds.username.clone());
-        out.push(creds.password.clone());
-    }
-}
-
+/// What a set of expressions reads from the `inputs`, `needs` and `steps`
+/// contexts.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ExpressionRefs {
-    pub(crate) direct_inputs: BTreeSet<String>,
-    pub(crate) needs_outputs: BTreeSet<(String, String)>,
-    pub(crate) steps_outputs: BTreeSet<(String, String)>,
-    pub(crate) dynamic_inputs: bool,
-    pub(crate) dynamic_needs: bool,
-    pub(crate) dynamic_steps: bool,
+    pub(crate) inputs: BTreeSet<Key>,
+    /// `(job, output)` read through `needs.<job>.outputs.<output>`.
+    pub(crate) needs_outputs: BTreeSet<(Key, Key)>,
+    /// `(step id, output)` read through `steps.<id>.outputs.<output>`.
+    pub(crate) steps_outputs: BTreeSet<(Key, Key)>,
 }
 
-pub(crate) fn scan_expressions(strings: &[String]) -> ExpressionRefs {
+impl ExpressionRefs {
+    pub(crate) fn reads_input(&self, name: &str) -> bool {
+        self.inputs.iter().any(|k| k.matches(name))
+    }
+
+    pub(crate) fn reads_needs_output(&self, job: &str, output: &str) -> bool {
+        self.needs_outputs
+            .iter()
+            .any(|(j, o)| j.matches(job) && o.matches(output))
+    }
+
+    pub(crate) fn reads_step_output(&self, step: &str, output: &str) -> bool {
+        self.steps_outputs
+            .iter()
+            .any(|(s, o)| s.matches(step) && o.matches(output))
+    }
+}
+
+/// Scan expression bodies (without `${{ }}`), as held in the IR's
+/// `expressions` fields.
+pub(crate) fn scan_expressions(exprs: &[String]) -> ExpressionRefs {
     let mut refs = ExpressionRefs::default();
-    for s in strings {
-        scan_one(s, &mut refs);
+    for access in exprs.iter().flat_map(|e| context_accesses(e)) {
+        let root = access.root.as_str();
+        if root.eq_ignore_ascii_case("inputs") {
+            refs.inputs.insert(Key::of(access.path.first()));
+        } else if root.eq_ignore_ascii_case("needs") {
+            refs.needs_outputs.extend(output_read(&access.path));
+        } else if root.eq_ignore_ascii_case("steps") {
+            refs.steps_outputs.extend(output_read(&access.path));
+        }
     }
     refs
 }
 
-fn scan_one(text: &str, refs: &mut ExpressionRefs) {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if &bytes[i..i + 3] == b"${{" {
-            let start = i + 3;
-            let mut j = start;
-            while j + 1 < bytes.len() && &bytes[j..j + 2] != b"}}" {
-                j += 1;
-            }
-            if j + 1 >= bytes.len() {
-                break;
-            }
-            scan_block(&text[start..j], refs);
-            i = j + 2;
-        } else {
-            i += 1;
-        }
+/// The `(owner, output)` an access below `needs` or `steps` reads, where the
+/// path is `<owner>.outputs.<output>`. A path that stops early or goes through
+/// a dynamic index or a filter reads every output there (`toJSON(needs.c)`);
+/// one that leaves through another property (`needs.c.result`) reads none.
+fn output_read(path: &[Segment]) -> Option<(Key, Key)> {
+    if path.is_empty() {
+        return Some((Key::Any, Key::Any));
     }
-}
-
-fn scan_block(block: &str, refs: &mut ExpressionRefs) {
-    for name in find_idents_after(block, "inputs.") {
-        refs.direct_inputs.insert(name.to_string());
+    let owner = Key::of(path.first());
+    match path.get(1) {
+        Some(Segment::Name(n)) if !n.eq_ignore_ascii_case("outputs") => None,
+        Some(Segment::Name(_)) => Some((owner, Key::of(path.get(2)))),
+        _ => Some((owner, Key::Any)),
     }
-    if block.contains("inputs[") {
-        refs.dynamic_inputs = true;
-    }
-    for (job, name) in find_chain_pairs(block, "needs.") {
-        refs.needs_outputs.insert((job, name));
-    }
-    if block.contains("needs[") {
-        refs.dynamic_needs = true;
-    }
-    for (id, name) in find_chain_pairs(block, "steps.") {
-        refs.steps_outputs.insert((id, name));
-    }
-    if block.contains("steps[") {
-        refs.dynamic_steps = true;
-    }
-}
-
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-}
-
-fn find_idents_after<'a>(text: &'a str, prefix: &str) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    while let Some(rel) = text[start..].find(prefix) {
-        let begin = start + rel + prefix.len();
-        let end = text[begin..]
-            .bytes()
-            .position(|b| !is_ident_byte(b))
-            .map(|p| begin + p)
-            .unwrap_or(text.len());
-        if end > begin {
-            out.push(&text[begin..end]);
-        }
-        start = end.max(begin + 1);
-    }
-    out
-}
-
-fn find_chain_pairs(text: &str, root_dot: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let outputs_marker = ".outputs.";
-    let mut start = 0;
-    while let Some(rel) = text[start..].find(root_dot) {
-        let begin = start + rel + root_dot.len();
-        let id_end = text[begin..]
-            .bytes()
-            .position(|b| !is_ident_byte(b))
-            .map(|p| begin + p)
-            .unwrap_or(text.len());
-        if id_end == begin {
-            start = begin + 1;
-            continue;
-        }
-        let id = text[begin..id_end].to_string();
-        let after = &text[id_end..];
-        if let Some(rest) = after.strip_prefix(outputs_marker) {
-            let name_begin = id_end + outputs_marker.len();
-            let name_end = rest
-                .bytes()
-                .position(|b| !is_ident_byte(b))
-                .map(|p| name_begin + p)
-                .unwrap_or(text.len());
-            if name_end > name_begin {
-                out.push((id, text[name_begin..name_end].to_string()));
-                start = name_end;
-                continue;
-            }
-        }
-        start = id_end.max(begin + 1);
-    }
-    out
 }
 
 /// Detect declared inputs that are not referenced inside the callee body.
-/// Returns `Vec<(callee_id, input_name)>`. Bails out conservatively when the
-/// callee uses dynamic input access (`${{ inputs[var] }}`).
+/// Returns `Vec<(callee_id, input_name)>`.
 pub(crate) fn scan_input_refs(
     declared: &[InputDecl],
-    exprs: &[String],
+    refs: &ExpressionRefs,
     callee_id: &str,
 ) -> Vec<(String, String)> {
-    let refs = scan_expressions(exprs);
-    if refs.dynamic_inputs {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for d in declared {
-        if !refs.direct_inputs.contains(&d.name) {
-            out.push((callee_id.to_string(), d.name.clone()));
-        }
-    }
-    out
+    declared
+        .iter()
+        .filter(|d| !refs.reads_input(&d.name))
+        .map(|d| (callee_id.to_string(), d.name.clone()))
+        .collect()
 }
 
 pub(crate) struct WorkflowCallsite {
@@ -537,91 +423,68 @@ pub(crate) fn collect_composite_callsites(ir: &Ir, callee_id: &str) -> Vec<Compo
 
 /// Detect declared workflow outputs that no caller references via
 /// `needs.<job>.outputs.<X>`. Returns `Vec<(callee_id, output_name)>`.
-/// Dynamic `needs[...]` access on the caller is treated as covering all
-/// outputs (conservative: do not report).
 pub(crate) fn detect_unused_workflow_outputs(
     callee: &Workflow,
     outputs: &[OutputDecl],
     callsites: &[WorkflowCallsite],
-    workflow_exprs: &BTreeMap<&str, Vec<String>>,
+    workflow_refs: &BTreeMap<&str, ExpressionRefs>,
 ) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for output in outputs {
-        let mut used = false;
-        for cs in callsites {
-            let Some(exprs) = workflow_exprs.get(cs.caller.as_str()) else {
-                continue;
-            };
-            let refs = scan_expressions(exprs);
-            if refs.dynamic_needs {
-                used = true;
-                break;
-            }
-            if refs
-                .needs_outputs
-                .contains(&(cs.caller_job.clone(), output.name.clone()))
-            {
-                used = true;
-                break;
-            }
-        }
-        if !used {
-            out.push((callee.id.0.clone(), output.name.clone()));
-        }
-    }
-    out
+    outputs
+        .iter()
+        .filter(|output| {
+            !callsites.iter().any(|cs| {
+                workflow_refs
+                    .get(cs.caller.as_str())
+                    .is_some_and(|refs| refs.reads_needs_output(&cs.caller_job, &output.name))
+            })
+        })
+        .map(|output| (callee.id.0.clone(), output.name.clone()))
+        .collect()
 }
 
 /// Detect declared composite outputs that no caller references via
 /// `steps.<id>.outputs.<X>`. Returns `Vec<(callee_id, output_name)>`.
-/// Dynamic `steps[...]` access on the caller is treated as covering all
-/// outputs (conservative: do not report).
+/// A callsite step without an `id:` can only be read through an access that
+/// reads every step (`steps.*.outputs.x`, `steps[var]`).
 pub(crate) fn detect_unused_composite_outputs(
     callee: &LocalAction,
     callsites: &[CompositeCallsite],
-    workflow_exprs: &BTreeMap<&str, Vec<String>>,
-    composite_exprs: &BTreeMap<&str, Vec<String>>,
+    workflow_refs: &BTreeMap<&str, ExpressionRefs>,
+    composite_refs: &BTreeMap<&str, ExpressionRefs>,
 ) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for output in &callee.outputs {
-        let mut used = false;
-        for cs in callsites {
-            let exprs = if cs.caller_is_workflow {
-                workflow_exprs.get(cs.caller.as_str())
-            } else {
-                composite_exprs.get(cs.caller.as_str())
-            };
-            let Some(exprs) = exprs else {
-                continue;
-            };
-            let refs = scan_expressions(exprs);
-            if refs.dynamic_steps {
-                used = true;
-                break;
-            }
-            if let Some(id) = &cs.step_id {
-                if refs
-                    .steps_outputs
-                    .contains(&(id.clone(), output.name.clone()))
-                {
-                    used = true;
-                    break;
-                }
-            }
-        }
-        if !used {
-            out.push((callee.id.0.clone(), output.name.clone()));
-        }
-    }
-    out
+    callee
+        .outputs
+        .iter()
+        .filter(|output| {
+            !callsites.iter().any(|cs| {
+                let refs = if cs.caller_is_workflow {
+                    workflow_refs.get(cs.caller.as_str())
+                } else {
+                    composite_refs.get(cs.caller.as_str())
+                };
+                refs.is_some_and(|refs| match &cs.step_id {
+                    Some(id) => refs.reads_step_output(id, &output.name),
+                    None => refs
+                        .steps_outputs
+                        .iter()
+                        .any(|(s, o)| *s == Key::Any && o.matches(&output.name)),
+                })
+            })
+        })
+        .map(|output| (callee.id.0.clone(), output.name.clone()))
+        .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Refs of a template value, read the way the parser stores it.
     fn refs_of(s: &str) -> ExpressionRefs {
-        scan_expressions(&[s.to_string()])
+        let exprs: Vec<String> = crate::expr::template_expressions(s)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        scan_expressions(&exprs)
     }
 
     #[test]
@@ -629,50 +492,84 @@ mod tests {
         let refs = refs_of(
             "echo ${{ inputs.foo }} ${{ needs.build.outputs.url }} ${{ steps.s1.outputs.bar }}",
         );
-        assert!(refs.direct_inputs.contains("foo"));
-        assert!(refs
-            .needs_outputs
-            .contains(&("build".to_string(), "url".to_string())));
-        assert!(refs
-            .steps_outputs
-            .contains(&("s1".to_string(), "bar".to_string())));
-        assert!(!refs.dynamic_inputs);
-        assert!(!refs.dynamic_needs);
-        assert!(!refs.dynamic_steps);
+        assert!(refs.reads_input("foo"));
+        assert!(!refs.reads_input("other"));
+        assert!(refs.reads_needs_output("build", "url"));
+        assert!(!refs.reads_needs_output("build", "other"));
+        assert!(refs.reads_step_output("s1", "bar"));
+        assert!(!refs.reads_step_output("s2", "bar"));
     }
 
     #[test]
     fn scanner_handles_multiple_refs_in_one_block() {
         let refs = refs_of("${{ format('{0}-{1}', inputs.a, inputs.b) }}");
-        assert!(refs.direct_inputs.contains("a"));
-        assert!(refs.direct_inputs.contains("b"));
-        assert!(!refs.dynamic_inputs);
+        assert!(refs.reads_input("a"));
+        assert!(refs.reads_input("b"));
+        assert!(!refs.reads_input("c"));
     }
 
     #[test]
     fn scanner_ignores_text_outside_expression_blocks() {
         let refs = refs_of("inputs.outside should be ignored, only ${{ inputs.real }} counts");
-        assert_eq!(refs.direct_inputs.len(), 1);
-        assert!(refs.direct_inputs.contains("real"));
+        assert_eq!(refs.inputs, BTreeSet::from([Key::Name("real".into())]));
     }
 
     #[test]
-    fn scanner_flags_dynamic_inputs_access() {
+    fn scanner_ignores_other_contexts_and_string_literals() {
+        let refs = refs_of(
+            "${{ github.event.inputs.ev }} ${{ format('inputs.lit') }} ${{ myinputs.other }}",
+        );
+        assert!(refs.inputs.is_empty());
+    }
+
+    #[test]
+    fn scanner_reads_index_filter_and_whole_object_forms() {
+        let refs = refs_of(
+            "${{ needs.c.outputs['by_bracket'] }} ${{ join(needs.*.outputs.by_star) }} \
+             ${{ toJSON(needs.d.outputs) }} ${{ inputs['quoted'] }} ${{ steps.s.outputs }}",
+        );
+        assert!(refs.reads_needs_output("c", "by_bracket"));
+        assert!(!refs.reads_needs_output("c", "other"));
+        assert!(refs.reads_needs_output("anyjob", "by_star"));
+        assert!(refs.reads_needs_output("d", "anything"));
+        assert!(refs.reads_input("quoted"));
+        assert!(refs.reads_step_output("s", "anything"));
+    }
+
+    #[test]
+    fn scanner_ignores_job_and_step_properties_other_than_outputs() {
+        let refs = refs_of("${{ needs.c.result }} ${{ steps.s.outcome }}");
+        assert!(refs.needs_outputs.is_empty());
+        assert!(refs.steps_outputs.is_empty());
+    }
+
+    #[test]
+    fn scanner_matches_names_ignoring_case() {
+        let refs = refs_of("${{ INPUTS.Foo }} ${{ Needs.Build.Outputs.URL }}");
+        assert!(refs.reads_input("foo"));
+        assert!(refs.reads_needs_output("build", "url"));
+    }
+
+    #[test]
+    fn scanner_treats_dynamic_inputs_access_as_reading_every_input() {
         let refs = refs_of("${{ inputs[github.event.inputs.name] }}");
-        assert!(refs.dynamic_inputs);
+        assert!(refs.reads_input("anything"));
+        let refs = refs_of("${{ toJSON(inputs) }}");
+        assert!(refs.reads_input("anything"));
     }
 
     #[test]
-    fn scanner_flags_dynamic_needs_and_steps() {
+    fn scanner_treats_dynamic_needs_and_steps_as_any_owner() {
         let refs = refs_of("${{ needs[matrix.job].outputs.x }} ${{ steps[fmt].outputs.y }}");
-        assert!(refs.dynamic_needs);
-        assert!(refs.dynamic_steps);
+        assert!(refs.reads_needs_output("anyjob", "x"));
+        assert!(!refs.reads_needs_output("anyjob", "z"));
+        assert!(refs.reads_step_output("anystep", "y"));
     }
 
     #[test]
     fn scanner_handles_unterminated_expression() {
         let refs = refs_of("${{ inputs.foo");
-        assert!(refs.direct_inputs.is_empty());
+        assert!(refs.inputs.is_empty());
     }
 
     // ----- orphans() integration cases ----------------------------------------
@@ -707,6 +604,7 @@ mod tests {
             timeout_minutes: None,
             continue_on_error: None,
             source: empty_pos(),
+            expressions: Vec::new(),
             annotations: Vec::new(),
         }
     }
@@ -727,6 +625,7 @@ mod tests {
             timeout_minutes: None,
             continue_on_error: None,
             source: empty_pos(),
+            expressions: Vec::new(),
             annotations: Vec::new(),
         }
     }
@@ -747,6 +646,7 @@ mod tests {
             timeout_minutes: None,
             continue_on_error: None,
             source: empty_pos(),
+            expressions: Vec::new(),
             annotations: Vec::new(),
         }
     }
@@ -767,6 +667,10 @@ mod tests {
             timeout_minutes: None,
             continue_on_error: None,
             source: empty_pos(),
+            expressions: crate::expr::template_expressions(run)
+                .into_iter()
+                .map(String::from)
+                .collect(),
             annotations: Vec::new(),
         }
     }
@@ -790,6 +694,7 @@ mod tests {
             concurrency: None,
             container: None,
             services: Default::default(),
+            expressions: Vec::new(),
             annotations: Vec::new(),
         }
     }
@@ -806,15 +711,6 @@ mod tests {
                 outputs,
                 secrets: vec![],
             }),
-        }
-    }
-
-    fn input(name: &str) -> InputDecl {
-        InputDecl {
-            name: name.into(),
-            required: false,
-            default: None,
-            input_type: None,
         }
     }
 
@@ -837,6 +733,7 @@ mod tests {
             defaults: None,
             env: Default::default(),
             concurrency: None,
+            expressions: Vec::new(),
             annotations: Vec::new(),
             jobs_end_line: None,
         }
@@ -1084,102 +981,306 @@ mod tests {
         );
     }
 
+    /// `orphans` over an estate parsed from `files` (`(relative path, YAML)`),
+    /// so the test covers what the parser collects as well as the scan.
+    fn orphans_of_estate(files: &[(&str, &str)]) -> OrphanResult {
+        let dir = tempfile::tempdir().unwrap();
+        for (rel, content) in files {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        orphans(&crate::ir::build_ir(dir.path(), &globset::GlobSet::empty()).unwrap())
+    }
+
+    fn pairs(id: &str, names: &[&str]) -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|n| (id.to_string(), n.to_string()))
+            .collect()
+    }
+
+    const ENTRY_CALLS_CALLEE: &str = "on: push
+jobs:
+  c:
+    uses: ./.github/workflows/callee.yaml
+";
+
     #[test]
-    fn collect_workflow_expressions_includes_non_step_input_carriers() {
-        let mut with = BTreeMap::new();
-        with.insert(
-            "config".to_string(),
-            "${{ inputs.from_call_with }}".to_string(),
-        );
-        let mut container_env = BTreeMap::new();
-        container_env.insert(
-            "TOKEN".to_string(),
-            "${{ inputs.from_container_env }}".to_string(),
-        );
-        let container = JobContainer {
-            image: "${{ inputs.from_container_image }}".to_string(),
-            credentials: Some(JobContainerCredentials {
-                username: "${{ inputs.from_container_user }}".to_string(),
-                password: "${{ inputs.from_container_password }}".to_string(),
-            }),
-            env: container_env,
-            ports: vec![],
-            volumes: vec![],
-            options: Some("${{ inputs.from_container_options }}".to_string()),
-        };
-        let mut services = BTreeMap::new();
-        services.insert(
-            "db".to_string(),
-            JobContainer {
-                image: "${{ inputs.from_service_image }}".to_string(),
-                credentials: None,
-                env: Default::default(),
-                ports: vec![],
-                volumes: vec![],
-                options: None,
-            },
-        );
-        let mut job = mk_job(
-            ".github/workflows/reuse.yml",
-            "build",
-            vec![Step {
-                continue_on_error: Some("${{ inputs.from_continue_on_error }}".to_string()),
-                ..mk_run_step("echo ok")
-            }],
-            Some(CallsWorkflow {
-                workflow_ref: WorkflowRef::Local(WorkflowId(".github/workflows/child.yml".into())),
-                with,
-                secrets: SecretsPass::None,
-            }),
-        );
-        job.environment = Some(JobEnvironment {
-            name: "prod".to_string(),
-            url: Some("${{ inputs.from_environment_url }}".to_string()),
-        });
-        job.concurrency = Some(Concurrency {
-            group: "${{ inputs.from_job_concurrency }}".to_string(),
-            cancel_in_progress: None,
-        });
-        job.container = Some(container);
-        job.services = services;
-        let mut wf = mk_workflow(
-            ".github/workflows/reuse.yml",
-            vec![workflow_call_trigger(
-                vec![
-                    input("from_run_name"),
-                    input("from_workflow_concurrency"),
-                    input("from_job_concurrency"),
-                    input("from_environment_url"),
-                    input("from_container_image"),
-                    input("from_container_user"),
-                    input("from_container_password"),
-                    input("from_container_env"),
-                    input("from_container_options"),
-                    input("from_service_image"),
-                    input("from_call_with"),
-                    input("from_continue_on_error"),
-                    input("unused"),
-                ],
-                vec![],
-            )],
-            vec![job],
-        );
-        wf.run_name = Some("${{ inputs.from_run_name }}".to_string());
-        wf.concurrency = Some(Concurrency {
-            group: "${{ inputs.from_workflow_concurrency }}".to_string(),
-            cancel_in_progress: None,
-        });
-
-        let exprs = collect_workflow_expressions(&wf);
-        let unreferenced =
-            scan_input_refs(wf.inputs().expect("workflow_call inputs"), &exprs, &wf.id.0);
-
+    fn orphans_reads_inputs_in_every_job_and_step_field() {
+        let callee = "on:
+  workflow_call:
+    inputs:
+      runner: {type: string}
+      jname: {type: string}
+      tmo: {type: number}
+      coe: {type: boolean}
+      ffast: {type: boolean}
+      mpar: {type: number}
+      mx: {type: string}
+      dwd: {type: string}
+      cports: {type: string}
+      cvols: {type: string}
+      sports: {type: string}
+      csec: {type: string}
+      cip: {type: boolean}
+      sname: {type: string}
+      swd: {type: string}
+      sshell: {type: string}
+      stmo: {type: number}
+      realunused: {type: string}
+concurrency:
+  group: g
+  cancel-in-progress: ${{ inputs.cip }}
+jobs:
+  j:
+    name: ${{ inputs.jname }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.tmo }}
+    continue-on-error: ${{ inputs.coe }}
+    strategy:
+      fail-fast: ${{ inputs.ffast }}
+      max-parallel: ${{ inputs.mpar }}
+      matrix:
+        v: ${{ fromJSON(inputs.mx) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.dwd }}
+    container:
+      image: alpine
+      ports: ['${{ inputs.cports }}']
+      volumes: ['${{ inputs.cvols }}']
+    services:
+      db:
+        image: postgres
+        ports: ['${{ inputs.sports }}']
+    steps:
+      - name: ${{ inputs.sname }}
+        working-directory: ${{ inputs.swd }}
+        shell: ${{ inputs.sshell }}
+        timeout-minutes: ${{ inputs.stmo }}
+        run: echo
+  k:
+    uses: ./.github/workflows/leaf.yaml
+    secrets:
+      tok: ${{ inputs.csec }}
+";
+        let leaf = "on: {workflow_call: {secrets: {tok: {required: false}}}}
+jobs:
+  j:
+    runs-on: x
+    steps: [{run: echo}]
+";
+        let result = orphans_of_estate(&[
+            (".github/workflows/callee.yaml", callee),
+            (".github/workflows/leaf.yaml", leaf),
+            (".github/workflows/entry.yaml", ENTRY_CALLS_CALLEE),
+        ]);
         assert_eq!(
-            unreferenced,
-            vec![(
-                ".github/workflows/reuse.yml".to_string(),
-                "unused".to_string()
-            )],
+            result.unreferenced_inputs,
+            pairs(".github/workflows/callee.yaml", &["realunused"])
+        );
+    }
+
+    #[test]
+    fn orphans_reads_outputs_in_job_fields_and_call_secrets() {
+        let callee = "on:
+  workflow_call:
+    outputs:
+      o_matrix: {value: '${{ jobs.a.outputs.x }}'}
+      o_runson: {value: '${{ jobs.a.outputs.x }}'}
+      o_name: {value: '${{ jobs.a.outputs.x }}'}
+      o_sec: {value: '${{ jobs.a.outputs.x }}'}
+      o_unused: {value: '${{ jobs.a.outputs.x }}'}
+    secrets:
+      tok: {required: false}
+jobs:
+  a:
+    runs-on: x
+    outputs: {x: '1'}
+    steps: [{run: echo}]
+";
+        let entry = "on: push
+jobs:
+  c:
+    uses: ./.github/workflows/callee.yaml
+  m:
+    needs: c
+    name: ${{ needs.c.outputs.o_name }}
+    runs-on: ${{ needs.c.outputs.o_runson }}
+    strategy:
+      matrix:
+        v: ${{ fromJSON(needs.c.outputs.o_matrix) }}
+    steps: [{run: echo}]
+  s:
+    needs: c
+    uses: ./.github/workflows/callee.yaml
+    secrets:
+      tok: ${{ needs.c.outputs.o_sec }}
+";
+        let result = orphans_of_estate(&[
+            (".github/workflows/callee.yaml", callee),
+            (".github/workflows/entry.yaml", entry),
+        ]);
+        assert_eq!(
+            result.unused_outputs,
+            pairs(".github/workflows/callee.yaml", &["o_unused"])
+        );
+    }
+
+    #[test]
+    fn orphans_does_not_count_other_contexts_or_literals_as_input_uses() {
+        let callee = "on:
+  workflow_call:
+    inputs:
+      ev: {type: string}
+      lit: {type: string}
+      other: {type: string}
+      real: {type: string}
+jobs:
+  j:
+    runs-on: x
+    steps:
+      - run: echo ${{ github.event.inputs.ev }}
+      - run: echo ${{ format('inputs.lit') }}
+      - run: echo ${{ myinputs.other }}
+      - run: echo ${{ inputs.real }}
+";
+        let result = orphans_of_estate(&[
+            (".github/workflows/callee.yaml", callee),
+            (".github/workflows/entry.yaml", ENTRY_CALLS_CALLEE),
+        ]);
+        assert_eq!(
+            result.unreferenced_inputs,
+            pairs(".github/workflows/callee.yaml", &["ev", "lit", "other"])
+        );
+    }
+
+    #[test]
+    fn orphans_reads_if_conditions_written_without_braces() {
+        let callee = "on:
+  workflow_call:
+    inputs:
+      flag: {type: string}
+    outputs:
+      wf_bare: {value: '${{ jobs.a.outputs.x }}'}
+jobs:
+  a:
+    if: inputs.flag == 'yes'
+    runs-on: ubuntu-latest
+    outputs:
+      x: ${{ steps.q.outputs.v }}
+    steps:
+      - id: q
+        run: echo
+";
+        let comp = "name: comp
+inputs:
+  mode: {description: d}
+  unused_in: {description: d}
+outputs:
+  out_bare: {description: d, value: '${{ steps.s.outputs.v }}'}
+  out_unused: {description: d, value: '${{ steps.s.outputs.v }}'}
+runs:
+  using: composite
+  steps:
+    - if: inputs.mode == 'fast'
+      shell: bash
+      run: echo fast
+    - id: s
+      shell: bash
+      run: echo
+";
+        let entry = "on: push
+jobs:
+  c:
+    uses: ./.github/workflows/callee.yaml
+    with: {flag: 'yes'}
+  d:
+    needs: c
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.c.outputs.wf_bare == 'ok'
+        run: echo
+      - id: k
+        uses: ./.github/actions/comp
+        with: {mode: fast}
+      - if: steps.k.outputs.out_bare == 'ok'
+        run: echo
+";
+        let result = orphans_of_estate(&[
+            (".github/workflows/callee.yaml", callee),
+            (".github/actions/comp/action.yaml", comp),
+            (".github/workflows/entry.yaml", entry),
+        ]);
+        assert_eq!(
+            result.unreferenced_inputs,
+            pairs(".github/actions/comp", &["unused_in"])
+        );
+        assert_eq!(
+            result.unused_outputs,
+            pairs(".github/actions/comp", &["out_unused"])
+        );
+    }
+
+    const CALLEE_WITH_FOUR_OUTPUTS: &str = "on:
+  workflow_call:
+    outputs:
+      by_bracket: {value: '${{ jobs.a.outputs.x }}'}
+      by_star: {value: '${{ jobs.a.outputs.x }}'}
+      by_dot: {value: '${{ jobs.a.outputs.x }}'}
+      o_unused: {value: '${{ jobs.a.outputs.x }}'}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    outputs: {x: '1'}
+    steps: [{run: echo}]
+";
+
+    #[test]
+    fn orphans_reads_outputs_through_index_and_filter() {
+        let entry = "on: push
+jobs:
+  c:
+    uses: ./.github/workflows/callee.yaml
+  d:
+    needs: c
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ needs.c.outputs['by_bracket'] }}
+      - run: echo ${{ join(needs.*.outputs.by_star) }}
+      - run: echo ${{ needs.c.outputs.by_dot }} ${{ needs.c.result }}
+";
+        let result = orphans_of_estate(&[
+            (".github/workflows/callee.yaml", CALLEE_WITH_FOUR_OUTPUTS),
+            (".github/workflows/entry.yaml", entry),
+        ]);
+        assert_eq!(
+            result.unused_outputs,
+            pairs(".github/workflows/callee.yaml", &["o_unused"])
+        );
+    }
+
+    #[test]
+    fn orphans_reads_every_output_through_the_whole_outputs_object() {
+        let entry = "on: push
+jobs:
+  c:
+    uses: ./.github/workflows/callee.yaml
+  d:
+    needs: c
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ${{ toJSON(needs.c.outputs) }}
+";
+        let result = orphans_of_estate(&[
+            (".github/workflows/callee.yaml", CALLEE_WITH_FOUR_OUTPUTS),
+            (".github/workflows/entry.yaml", entry),
+        ]);
+        assert!(
+            result.unused_outputs.is_empty(),
+            "{:?}",
+            result.unused_outputs
         );
     }
 
