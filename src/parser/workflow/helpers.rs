@@ -5,7 +5,7 @@ use saphyr::{MarkedYaml, Scalar, YamlData};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub(super) fn rel_id(path: &Path, root: &Path) -> Result<String> {
+pub(crate) fn rel_id(path: &Path, root: &Path) -> Result<String> {
     let rel = path.strip_prefix(root).with_context(|| {
         format!(
             "workflow {} not under root {}",

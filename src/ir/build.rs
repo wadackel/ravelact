@@ -1,6 +1,6 @@
 use crate::ir::*;
 use crate::parser::action::parse_action;
-use crate::parser::workflow::{parse_workflow, path_to_forward, EmptyDocument};
+use crate::parser::workflow::{parse_workflow, rel_id, EmptyDocument};
 use anyhow::{Context, Result};
 use globset::GlobSet;
 use std::collections::{BTreeMap, BTreeSet};
@@ -161,7 +161,7 @@ pub fn rebuild_ir_from_inventory(
             Err(err) if err.is::<EmptyDocument>() => {
                 log.skipped(skipped_file_diagnostic(path, "workflow", &err));
                 skipped_workflows.push(SkippedWorkflow {
-                    id: workflow_id(path, &inventory.root)?,
+                    id: WorkflowId(rel_id(path, &inventory.root)?),
                     reason: format!("{err:#}"),
                 });
             }
@@ -209,17 +209,6 @@ pub fn rebuild_ir_from_inventory(
         source_diagnostics: log.by_source,
         skipped_workflows,
     })
-}
-
-fn workflow_id(path: &Path, root: &Path) -> Result<WorkflowId> {
-    let rel = path.strip_prefix(root).with_context(|| {
-        format!(
-            "workflow {} not under root {}",
-            path.display(),
-            root.display()
-        )
-    })?;
-    Ok(WorkflowId(path_to_forward(rel)))
 }
 
 #[derive(Default)]
