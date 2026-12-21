@@ -269,8 +269,8 @@ pub enum Command {
     /// and emit ranked composite-action extraction candidates with a sketch
     /// `action.yml` per candidate. Exit code: always 0 (suggestions, not errors).
     Extract {
-        /// Minimum step count for a candidate sequence (default 3).
-        #[arg(long, default_value_t = 3)]
+        /// Minimum step count for a candidate sequence (default 3, at least 1).
+        #[arg(long, default_value_t = 3, value_parser = parse_min_length)]
         min_length: usize,
         /// Minimum occurrence count to qualify as a candidate (default 2).
         #[arg(long, default_value_t = 2)]
@@ -586,6 +586,16 @@ impl Cli {
                     .map(|_| 0)
             }
         }
+    }
+}
+
+/// `extract --min-length`: a candidate sequence of zero steps is meaningless,
+/// so 0 is rejected instead of silently yielding no candidates.
+fn parse_min_length(raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_string()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
     }
 }
 

@@ -655,3 +655,66 @@ fn source_with_mtime_before_1970_is_analysed() {
             .stdout(predicate::str::contains("push"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// extract --min-length 0 and closed stdout
+// ---------------------------------------------------------------------------
+
+#[test]
+fn extract_rejects_zero_min_length() {
+    let tmp = empty_repo();
+    cmd(tmp.path(), &["extract", "--min-length", "0"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("must be at least 1"));
+}
+
+/// Two jobs of 300 identical steps make `extract` / `dump` output larger than
+/// the pipe buffer, so a closed reader is hit mid-write.
+#[cfg(unix)]
+#[test]
+fn closed_stdout_ends_quietly_without_panic() {
+    use std::io::Read;
+    use std::process::{Command as StdCommand, Stdio};
+
+    let tmp = empty_repo();
+    let mut wf = String::from("on: push\njobs:\n");
+    for job in ["a", "b"] {
+        wf.push_str(&format!("  {job}:\n    runs-on: x\n    steps:\n"));
+        for i in 1..=300 {
+            wf.push_str(&format!("      - run: echo step{i}\n"));
+        }
+    }
+    write_file(tmp.path(), ".github/workflows/w.yaml", &wf);
+
+    for args in [&["extract", "--min-length", "2"][..], &["dump"][..]] {
+        let bin = assert_cmd::cargo::cargo_bin("ravelact");
+        let mut child = StdCommand::new(bin)
+            .arg("--root")
+            .arg(tmp.path())
+            .arg("--no-cache")
+            .args(args)
+            .env("NO_COLOR", "1")
+            .env("XDG_STATE_HOME", test_state_dir())
+            .env("HOME", test_state_dir())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ravelact");
+        // Read nothing from stdout and close it right away.
+        drop(child.stdout.take());
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .expect("read stderr");
+        child.wait().expect("wait");
+        assert!(
+            !stderr.contains("panicked"),
+            "{args:?} panicked on a closed stdout:\n{stderr}"
+        );
+    }
+}
