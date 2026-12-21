@@ -60,14 +60,20 @@ export function formatNodeLabel(kind: NodeKind, label: string): { name: string; 
     return { name: label, subtitle: kindLabel(kind).toLowerCase() };
   }
   if (kind === "docker") {
-    const colon = label.lastIndexOf(":");
-    if (colon > 0 && colon < label.length - 1) {
+    // The digest (`@sha256:<hex>`) carries its own ':', so split it off before
+    // looking for the tag separator.
+    const at = label.indexOf("@");
+    const ref = at > 0 ? label.slice(0, at) : label;
+    const digest = at > 0 ? label.slice(at) : "";
+    // A ':' before the last '/' is a registry port, not a tag separator.
+    const colon = ref.lastIndexOf(":");
+    if (colon > ref.lastIndexOf("/") && colon > 0 && colon < ref.length - 1) {
       return {
-        name: label.slice(0, colon),
-        subtitle: `:${label.slice(colon + 1)}`,
+        name: ref.slice(0, colon),
+        subtitle: `:${ref.slice(colon + 1)}${digest}`,
       };
     }
-    return { name: label, subtitle: "docker" };
+    return { name: ref, subtitle: digest || "docker" };
   }
   if (kind === "workflow") {
     return { name: label, subtitle: "workflow" };

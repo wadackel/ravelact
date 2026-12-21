@@ -462,11 +462,17 @@ fn label_segments(node: &TraceNode) -> (String, KindTag<'static>, String) {
                 .map(|h| format!("{h}/"))
                 .unwrap_or_default();
             let body = format!("{host_prefix}{}", d.image);
-            let tail = d
+            let tag = d
                 .tag
                 .as_deref()
                 .map(|t| format!(":{t}"))
                 .unwrap_or_default();
+            let digest = d
+                .digest
+                .as_deref()
+                .map(|g| format!("@{g}"))
+                .unwrap_or_default();
+            let tail = format!("{tag}{digest}");
             (body, KindTag::Docker, tail)
         }
         TraceNode::Annotated {
@@ -1400,6 +1406,7 @@ mod tests {
             host: None,
             image: image.into(),
             tag: tag.map(|t| t.into()),
+            digest: None,
         })
     }
 
@@ -1492,6 +1499,29 @@ mod tests {
         let notes: Vec<&str> = out.lines().skip(2).collect();
         assert!(notes[0].ends_with("javascript, if: x"), "{out}");
         assert!(notes[1].ends_with("missing, if: x"), "{out}");
+    }
+
+    #[test]
+    fn render_tree_docker_leaf_with_digest_keeps_digest_out_of_the_name() {
+        let tree = vec![TraceNode::Workflow {
+            id: WorkflowId(".github/workflows/ci.yml".into()),
+            children: vec![TraceNode::Docker(DockerRef {
+                host: None,
+                image: "img".into(),
+                tag: None,
+                digest: Some("sha256:abcdef0123".into()),
+            })],
+        }];
+        let out = render_tree(
+            &entries_from(tree),
+            None,
+            &TreeStyle { unicode: true },
+            &Ui::plain_for_test(),
+        );
+        assert!(
+            out.contains("img  [docker]  @sha256:abcdef0123"),
+            "expected digest as meta: {out}"
+        );
     }
 
     #[test]

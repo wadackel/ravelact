@@ -985,6 +985,34 @@ fn parse_docker_ref_hub_image_no_tag() {
 }
 
 #[test]
+fn parse_docker_ref_digest_only() {
+    let d = parse_docker_ref("img@sha256:abcdef0123");
+    assert_eq!(d.host, None);
+    assert_eq!(d.image, "img");
+    assert_eq!(d.tag, None);
+    assert_eq!(d.digest.as_deref(), Some("sha256:abcdef0123"));
+    assert_eq!(d.display_str(), "img@sha256:abcdef0123");
+}
+
+#[test]
+fn parse_docker_ref_registry_tag_and_digest() {
+    let d = parse_docker_ref("ghcr.io/owner/image:1.2@sha256:abcdef0123");
+    assert_eq!(d.host.as_deref(), Some("ghcr.io"));
+    assert_eq!(d.image, "owner/image");
+    assert_eq!(d.tag.as_deref(), Some("1.2"));
+    assert_eq!(d.digest.as_deref(), Some("sha256:abcdef0123"));
+}
+
+#[test]
+fn parse_docker_ref_port_host_with_digest() {
+    let d = parse_docker_ref("localhost:5000/img@sha256:abcdef0123");
+    assert_eq!(d.host.as_deref(), Some("localhost:5000"));
+    assert_eq!(d.image, "img");
+    assert_eq!(d.tag, None);
+    assert_eq!(d.digest.as_deref(), Some("sha256:abcdef0123"));
+}
+
+#[test]
 fn parse_uses_docker_roundtrip() {
     let uses = parse_uses("docker://alpine:3.8").unwrap();
     match uses {

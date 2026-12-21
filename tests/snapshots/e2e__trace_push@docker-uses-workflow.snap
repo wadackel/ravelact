@@ -7,4 +7,6 @@ trace push  1 entry workflow
 ╭─ push   (filters=none)
 ╰─→ .github/workflows/ci.yml  [wf]
     ├─→ actions/checkout  [ext-ac]  @v4
-    ╰─→ alpine  [docker]  :3.20
+    ├─→ alpine  [docker]  :3.20
+    ├─→ img  [docker]  @sha256:abcdef0123
+    ╰─→ ghcr.io/o/img  [docker]  :1.2@sha256:abcdef0123

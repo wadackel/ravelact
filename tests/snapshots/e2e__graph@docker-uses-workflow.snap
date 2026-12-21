@@ -9,5 +9,9 @@ subgraph push
 end
 ext_0["actions/checkout@v4"]
 dock_0["alpine:3.20"]
+dock_1["img@sha256:abcdef0123"]
+dock_2["ghcr.io/o/img:1.2@sha256:abcdef0123"]
 wf_0__push --> dock_0
+wf_0__push --> dock_1
+wf_0__push --> dock_2
 wf_0__push --> ext_0

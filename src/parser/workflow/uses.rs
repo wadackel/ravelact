@@ -3,13 +3,21 @@ use anyhow::{anyhow, Result};
 
 /// Parse the path portion of a `docker://` URI into a [`DockerRef`].
 ///
-/// Format: `[host/]image[:tag]`
+/// Format: `[host/]image[:tag][@digest]`
 ///
-/// The registry host is detected by the presence of a `.` or `:` in the first
-/// path segment, or when the segment is exactly `localhost`. Docker Hub images
-/// have no host (e.g. `alpine:3.8`). The tag is separated by the last `:` in
-/// the image component and is optional (e.g. `ghcr.io/owner/image` with no tag).
+/// The digest is split off at the first `@` before anything else, because it
+/// contains its own `:` (`sha256:<hex>`) that would otherwise read as a tag
+/// separator. The registry host is then detected by the presence of a `.` or
+/// `:` in the first path segment, or when the segment is exactly `localhost`.
+/// Docker Hub images have no host (e.g. `alpine:3.8`). The tag is separated by
+/// the last `:` in the image component and is optional (e.g.
+/// `ghcr.io/owner/image` with no tag).
 pub(super) fn parse_docker_ref(rest: &str) -> DockerRef {
+    let (rest, digest) = match rest.split_once('@') {
+        Some((name, digest)) => (name, Some(digest.to_string())),
+        None => (rest, None),
+    };
+
     // Determine host vs image boundary.
     let (host, image_and_tag) = if let Some(slash_pos) = rest.find('/') {
         let first_seg = &rest[..slash_pos];
@@ -24,11 +32,9 @@ pub(super) fn parse_docker_ref(rest: &str) -> DockerRef {
         (None, rest)
     };
 
-    // Split tag from the last ':' in the image component.
+    // Split tag from the last ':' in the image component. The host (and its
+    // port) is already stripped, so any ':' here is a tag separator.
     let (image, tag) = if let Some(colon_pos) = image_and_tag.rfind(':') {
-        // Ensure the colon is not part of a port in the host (already stripped above)
-        // and that it belongs to the image/tag boundary. Since `image_and_tag` no
-        // longer contains the host, any ':' here is a tag separator.
         (
             image_and_tag[..colon_pos].to_string(),
             Some(image_and_tag[colon_pos + 1..].to_string()),
@@ -37,7 +43,12 @@ pub(super) fn parse_docker_ref(rest: &str) -> DockerRef {
         (image_and_tag.to_string(), None)
     };
 
-    DockerRef { host, image, tag }
+    DockerRef {
+        host,
+        image,
+        tag,
+        digest,
+    }
 }
 
 fn normalize_local_uses_path(rest: &str) -> String {
