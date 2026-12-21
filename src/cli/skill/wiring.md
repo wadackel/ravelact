@@ -7,7 +7,8 @@ are declared. Reports four finding kinds:
   that are not paired with a matching `# ravelact:dispatches X` annotation.
   Flags (`-f`, `--ref`, …) before or after `X` are skipped.
 - `dangling-annotation` — `# ravelact:` comments whose target is malformed
-  or names a workflow file that does not exist.
+  or names a workflow file that does not exist or was skipped (an empty
+  file, for example).
 - `dangling-workflow-run` — `on.workflow_run.workflows: [Name]` entries
   whose glob pattern (`Build*`) matches no local workflow by display name
   or path.
