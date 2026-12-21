@@ -291,7 +291,7 @@ interface ScaleMetrics {
   workflows: number;
   node_count: number;
   edge_count: number;
-  api_graph_bytes: number;
+  get_graph_bytes: number;
   initial_load_ms: number;
   drag_fps: number;
   settle_ms: number | "capped";
@@ -516,14 +516,31 @@ async function snapshotHeap(): Promise<number> {
   `);
 }
 
-async function curlBytes(port: number, path: string): Promise<number> {
+// Size of the `GetGraph` response body the SPA downloads. connect-web sends
+// binary protobuf by default, and `GetGraphRequest` is an empty message, so
+// the request body is empty. Any status other than 200 (unknown route, wrong
+// protocol) reports -1 instead of the size of an error body.
+const GET_GRAPH_PATH = "/ravelact.browse.v1.BrowseService/GetGraph";
+
+async function getGraphBytes(port: number): Promise<number> {
   const out = await new Deno.Command("curl", {
-    args: ["-sS", "-o", "/dev/null", "-w", "%{size_download}", `http://127.0.0.1:${port}${path}`],
+    args: [
+      "-sS",
+      "-X", "POST",
+      "-H", "Content-Type: application/proto",
+      "-H", "Connect-Protocol-Version: 1",
+      "--data-binary", "",
+      "-o", "/dev/null",
+      "-w", "%{http_code} %{size_download}",
+      `http://127.0.0.1:${port}${GET_GRAPH_PATH}`,
+    ],
     stdout: "piped",
     stderr: "piped",
   }).output();
   if (!out.success) return -1;
-  const n = parseInt(new TextDecoder().decode(out.stdout).trim(), 10);
+  const [status, size] = new TextDecoder().decode(out.stdout).trim().split(" ");
+  if (status !== "200") return -1;
+  const n = parseInt(size, 10);
   return Number.isFinite(n) ? n : -1;
 }
 
@@ -552,7 +569,7 @@ async function measureScale(opts: MeasureOpts): Promise<ScaleMetrics> {
     // elements are present, giving a tighter initial-load number.
     const nav = await waitForGraphReady(opts.readyTimeoutMs);
     await evalJson(PERF_PROBES_INJECT);
-    const apiBytes = await curlBytes(port, "/api/graph");
+    const graphBytes = await getGraphBytes(port);
     const heapInitial = await snapshotHeap();
     const dragFps = await measureDragFps();
     const settle = await measureSettleTime();
@@ -565,7 +582,7 @@ async function measureScale(opts: MeasureOpts): Promise<ScaleMetrics> {
       workflows: opts.workflows,
       node_count: nav.node_count,
       edge_count: nav.edge_count,
-      api_graph_bytes: apiBytes,
+      get_graph_bytes: graphBytes,
       initial_load_ms: nav.initial_load_ms,
       drag_fps: dragFps,
       settle_ms: settle,
@@ -695,7 +712,7 @@ function writeReport(args: {
     sepRow,
     valueRow("nodes (rf.getNodes().length)", (s) => String(s.node_count)),
     valueRow("edges (rf.getEdges().length)", (s) => String(s.edge_count)),
-    valueRow("/api/graph size", (s) => fmtBytes(s.api_graph_bytes)),
+    valueRow("GetGraph response size", (s) => fmtBytes(s.get_graph_bytes)),
     valueRow("initial load (timeOrigin → first ready)", (s) => fmtMs(s.initial_load_ms)),
     valueRow("drag FPS (3 s sample)", (s) => fmtFps(s.drag_fps)),
     valueRow("settle after pan", (s) => fmtSettle(s.settle_ms)),
