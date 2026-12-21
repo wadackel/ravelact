@@ -916,18 +916,6 @@ fn cmd_graph(
     }
     Ok(())
 }
-/// Map an `ActionKind` to the lowercase, single-token label used in
-/// `local-action-<kind>` text rows and the `kind` field of JSON elements
-/// emitted by `orphans` and `impact`. The `JavaScript` variant intentionally
-/// drops `node_version` here — that detail is exposed via the IR `dump`
-/// surface, not the orphans / impact summaries.
-fn action_kind_label(kind: &ActionKind) -> &'static str {
-    match kind {
-        ActionKind::Composite => "composite",
-        ActionKind::JavaScript { .. } => "javascript",
-        ActionKind::Docker => "docker",
-    }
-}
 
 fn cmd_triggers(
     root: &std::path::Path,
@@ -1235,7 +1223,7 @@ fn cmd_impact(
                     println!("| workflow | `{}` |", wf.0);
                 }
                 for (id, kind) in &actions {
-                    println!("| local-action-{} | `{}` |", action_kind_label(kind), id.0);
+                    println!("| local-action-{} | `{}` |", kind.label(), id.0);
                 }
             }
             if findings.show_findings && !scoped.is_empty() {
@@ -1258,7 +1246,7 @@ fn cmd_impact(
                 .map(|(id, kind)| {
                     serde_json::json!({
                         "id": &id.0,
-                        "kind": action_kind_label(kind),
+                        "kind": kind.label(),
                     })
                 })
                 .collect();
@@ -1326,7 +1314,7 @@ fn cmd_impact(
                 println!("{}", ui.section("Actions"));
                 let rows: Vec<Vec<String>> = actions
                     .iter()
-                    .map(|(id, kind)| vec![action_kind_label(kind).into(), id.0.clone()])
+                    .map(|(id, kind)| vec![kind.label().into(), id.0.clone()])
                     .collect();
                 print!("{}", ui.table(&["kind", "target"], &rows));
             }
@@ -1757,18 +1745,6 @@ mod tests {
             msg.contains("invalid --exclude pattern `tests/[`"),
             "expected error to cite the offending pattern, got: {msg}"
         );
-    }
-
-    #[test]
-    fn action_kind_label_covers_all_public_action_kinds() {
-        assert_eq!(action_kind_label(&ActionKind::Composite), "composite");
-        assert_eq!(
-            action_kind_label(&ActionKind::JavaScript {
-                node_version: "20".to_string(),
-            }),
-            "javascript"
-        );
-        assert_eq!(action_kind_label(&ActionKind::Docker), "docker");
     }
 
     #[test]

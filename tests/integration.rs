@@ -1371,6 +1371,73 @@ fn color_never_permissions_suppresses_ansi() {
 }
 
 #[test]
+fn trace_format_table_keeps_multiline_if_on_one_row() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_at(
+        &tmp.path().join(".github/workflows/release.yaml"),
+        "name: Release\non: push\njobs:\n  r:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        if: |\n          github.event_name == 'push'\n          && startsWith(github.ref, 'refs/tags/')\n      - uses: actions/upload-artifact@v4\n",
+    );
+    let stdout = String::from_utf8(
+        run(tmp.path(), &["trace", "push", "--format", "table"])
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    let table = stdout.split_once("\n\n").map(|(_, t)| t).unwrap_or(&stdout);
+    // header + entry + checkout + upload-artifact, with no blank or continuation lines.
+    assert_eq!(table.lines().count(), 4, "row split by newline: {stdout}");
+    assert!(
+        table.lines().any(|l| l.contains("actions/checkout@v4")
+            && l.ends_with(
+                "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')"
+            )),
+        "multi-line if not collapsed onto its row: {stdout}"
+    );
+}
+
+#[test]
+fn trace_format_table_notes_local_action_kind() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_at(
+        &tmp.path().join("js/action.yml"),
+        "name: js\nruns:\n  using: node24\n  main: index.js\n",
+    );
+    write_at(
+        &tmp.path().join("dk/action.yml"),
+        "name: dk\nruns:\n  using: docker\n  image: Dockerfile\n",
+    );
+    write_at(
+        &tmp.path().join("comp/action.yml"),
+        "name: comp\nruns:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n",
+    );
+    write_at(
+        &tmp.path().join(".github/workflows/a.yaml"),
+        "name: A\non: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./js\n      - uses: ./dk\n      - uses: ./comp\n      - uses: ./missing\n",
+    );
+    let stdout = String::from_utf8(
+        run(tmp.path(), &["trace", "push", "--format", "table"])
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    let note_of = |target: &str| -> String {
+        let row = stdout
+            .lines()
+            .find(|l| l.split_whitespace().nth(3) == Some(target))
+            .unwrap_or_else(|| panic!("no row for {target}: {stdout}"));
+        row.split_whitespace().last().unwrap().to_string()
+    };
+    assert_eq!(note_of("js"), "javascript", "{stdout}");
+    assert_eq!(note_of("dk"), "docker", "{stdout}");
+    assert_eq!(note_of("comp"), "composite", "{stdout}");
+    assert_eq!(note_of("missing"), "missing", "{stdout}");
+}
+
+#[test]
 fn trace_format_table_outputs_columns() {
     let tmp = fresh_view_fixture();
     let stdout = String::from_utf8(

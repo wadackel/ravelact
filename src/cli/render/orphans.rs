@@ -6,7 +6,7 @@ use globset::GlobSet;
 use std::fmt::Write as _;
 
 use crate::cli::render::findings_overlay::{self, NodeKey};
-use crate::cli::{action_kind_label, build_or_load, FindingsArgs, ReportFormat};
+use crate::cli::{build_or_load, FindingsArgs, ReportFormat};
 
 pub(in crate::cli) fn run(
     root: &std::path::Path,
@@ -105,7 +105,7 @@ fn render_result(
                     writeln!(
                         out,
                         "| local-action-{} | `{}` | unused |",
-                        action_kind_label(kind),
+                        kind.label(),
                         id.0
                     )?;
                 }
@@ -134,7 +134,7 @@ fn render_result(
                 .map(|(id, kind)| {
                     serde_json::json!({
                         "id": &id.0,
-                        "kind": action_kind_label(kind),
+                        "kind": kind.label(),
                     })
                 })
                 .collect();
@@ -200,7 +200,7 @@ fn render_result(
                 writeln!(out, "{}", ui.section("Actions"))?;
                 let rows: Vec<Vec<String>> = unused_actions
                     .into_iter()
-                    .map(|(id, kind)| vec![action_kind_label(&kind).into(), id.0])
+                    .map(|(id, kind)| vec![kind.label().into(), id.0])
                     .collect();
                 write!(out, "{}", ui.table(&["kind", "target"], &rows))?;
             }
