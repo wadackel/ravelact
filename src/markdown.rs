@@ -60,8 +60,9 @@ fn escape_plain(text: &str) -> String {
 }
 
 fn escape_html_code(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
+    for (i, &ch) in chars.iter().enumerate() {
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -72,6 +73,14 @@ fn escape_html_code(text: &str) -> String {
             '[' => out.push_str("&#91;"),
             ']' => out.push_str("&#93;"),
             '\\' => out.push_str("&#92;"),
+            // Intraword `_` (snake_case) never opens emphasis; one next to
+            // punctuation or an edge can, so only that one is encoded.
+            '_' => {
+                let intraword = i > 0
+                    && chars[i - 1].is_alphanumeric()
+                    && chars.get(i + 1).is_some_and(|c| c.is_alphanumeric());
+                out.push_str(if intraword { "_" } else { "&#95;" });
+            }
             _ => out.push(ch),
         }
     }
@@ -93,8 +102,8 @@ mod tests {
     #[test]
     fn code_cell_preserves_payload_and_protects_table_shape() {
         assert_eq!(
-            code_cell(".github/workflows/release_job.yml|`tick` & <tag> *x* [y]\\z"),
-            "<code>.github/workflows/release_job.yml&#124;&#96;tick&#96; &amp; &lt;tag&gt; &#42;x&#42; &#91;y&#93;&#92;z</code>"
+            code_cell(".github/workflows/release_job.yml|`tick` & <tag> *x* [y]\\z _a_"),
+            "<code>.github/workflows/release_job.yml&#124;&#96;tick&#96; &amp; &lt;tag&gt; &#42;x&#42; &#91;y&#93;&#92;z &#95;a&#95;</code>"
         );
     }
 }
