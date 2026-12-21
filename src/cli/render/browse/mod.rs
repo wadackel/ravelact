@@ -65,7 +65,7 @@ type FindingsByNode = std::collections::HashMap<NodeKey, Vec<EnrichedFinding>>;
 struct WebAssets;
 
 /// Shared axum state for `browse` handlers. Carries the IR plus the
-/// canonicalized browse root so `/api/node` can emit file paths relative
+/// canonicalized browse root so `GetNode` can emit file paths relative
 /// to it. Both fields are `Arc` so the struct stays cheap to clone for
 /// every request (axum clones `State` on each invocation).
 #[derive(Clone)]
@@ -539,7 +539,7 @@ fn external_action_label(r: &ExternalActionRef) -> String {
 }
 
 // Centralize the `ew:` / `dk:` id format so the graph builder and
-// downstream handlers (e.g. `/api/event-impact`) cannot drift.
+// downstream handlers (e.g. `GetEventImpact`) cannot drift.
 fn external_workflow_node_id(owner: &str, repo: &str, path: &str, gitref: &str) -> String {
     format!("ew:{owner}/{repo}/{path}@{gitref}")
 }
@@ -549,7 +549,7 @@ fn docker_node_id(display: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// /api/repo: GitHub provenance of the local repository
+// BrowseService/GetRepo: GitHub provenance of the local repository
 // ---------------------------------------------------------------------------
 
 /// Internal-only repo provenance value. The wire shape lives in
@@ -678,10 +678,10 @@ fn split_owner_repo(rest: &str) -> Option<(String, String)> {
     Some((owner.to_string(), repo.to_string()))
 }
 
-/// Build the axum router for `ravelact browse`. The 8 `/api/*` JSON
-/// endpoints are gone; their replacements live under the ConnectRPC
+/// Build the axum router for `ravelact browse`. The API is the ConnectRPC
 /// service mounted as the axum fallback (paths shaped
-/// `/ravelact.browse.v1.BrowseService/<RpcName>`). `/` and
+/// `/ravelact.browse.v1.BrowseService/<RpcName>`); there are no `/api/*`
+/// routes. `/` and
 /// `/assets/{*path}` keep the rust-embed static-serving behavior. The
 /// router shape is kept in lockstep with the serve loop so
 /// `tests/e2e_browse.rs` can drive it through a Connect client.

@@ -180,10 +180,11 @@ pub enum Command {
         /// replaced by stdin lines (rg / grep convention).
         #[arg(add = ArgValueCompleter::new(list_workflow_targets))]
         targets: Vec<String>,
-        /// Output format. `text` (default) renders one caller per line as
-        /// `file:job:index` with a `# <target>` header per input; `json`
-        /// emits an array of `{target, hits}` objects (one entry per input,
-        /// preserving order; empty hits are not filtered).
+        /// Output format. `text` (default) renders a `kind` / `location` /
+        /// `detail` table of call sites, one section per target when several
+        /// are given (a single `no callers found` line when none has a caller);
+        /// `json` emits an array of `{target, hits}` objects (one
+        /// entry per input, preserving order; empty hits are not filtered).
         #[arg(long, value_enum, default_value_t = ReportFormat::Text)]
         format: ReportFormat,
         #[command(flatten)]

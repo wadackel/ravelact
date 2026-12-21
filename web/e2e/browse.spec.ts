@@ -42,9 +42,9 @@ test("graph loads and panel opens on node click", async ({ page }) => {
 
 test("panel exposes Open in GitHub link for a workflow node", async ({ page }) => {
   // Playwright config runs `ravelact --root ..` which points at the
-  // wadackel/ravelact checkout, so /api/repo returns
+  // wadackel/ravelact checkout, so GetRepo returns
   // `{ host: "github.com", owner: "wadackel", repo: "ravelact", ref: <branch|sha> }`.
-  // The link is therefore expected to exist; if /api/repo unexpectedly
+  // The link is therefore expected to exist; if GetRepo unexpectedly
   // 404s the test will fail loudly, which is the desired signal.
   await waitForGraph(page);
   const id = await tapFirstWorkflow(page);

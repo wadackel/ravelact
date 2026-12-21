@@ -640,7 +640,7 @@ describe("Panel — Findings tab", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Conditions surface (Details tab — `/api/node` `if_conditions` payload)
+// Conditions surface (Details tab — `GetNode` `if_conditions` payload)
 // ---------------------------------------------------------------------------
 
 function nodeWithIfConditions(
