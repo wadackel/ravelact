@@ -11,7 +11,7 @@ import type { NodeKind, RepoInfo } from "./types.ts";
 //   ew:<o>/<r>/<path>@<gitref>      → blob/<gitref>/<path>         (github.com)
 //   dk:<image>                      → null
 //
-// Local nodes (`workflow` / `local-action`) require `repo` (from /api/repo)
+// Local nodes (`workflow` / `local-action`) require `repo` (from `GetRepo`)
 // and use `repo.host`, so github.com and GitHub Enterprise both produce a
 // working link. External nodes carry owner/repo/gitref inline in their id;
 // GA spec only allows external refs on github.com, so the host is hardcoded

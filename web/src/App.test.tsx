@@ -381,7 +381,7 @@ describe("App — orchestration", () => {
     expect(fitNodes).toHaveBeenCalledWith(["wf:.github/workflows/ci.yaml"]);
   });
 
-  it("mounts PoweredBy exactly once inside the graph section, even before /api/graph resolves", () => {
+  it("mounts PoweredBy exactly once inside the graph section, even before GetGraph resolves", () => {
     // The Graph payload is stubbed but PoweredBy renders unconditionally, so
     // the credit must already be present on the very first render — before
     // any async fetch settles.

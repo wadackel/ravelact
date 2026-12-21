@@ -45,7 +45,7 @@ export function App() {
   const [panelTab, setPanelTab] = useState<Tab>("details");
 
   // Lifted from Header so the FindingsFloat can render the same data
-  // without a second /api/triggers round-trip.
+  // without a second ListTriggers round-trip.
   const [triggers, setTriggers] = useState<TriggerSummary[] | null>(null);
 
   // Cross-cutting findings list backing the FindingsFloat's Findings tab.

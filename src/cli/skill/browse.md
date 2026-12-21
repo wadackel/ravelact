@@ -15,12 +15,16 @@ dense — e.g., visualizing which external actions a `push` event reaches.
   on production workflows).
 - `--findings <PATH>` — overlay external SARIF findings in the UI (see
   `ravelact skill findings`).
-- `/api/repo` returns 200 when `origin` resolves to a GitHub-like host
-  (github.com or GitHub Enterprise) over `ssh://`, `git@host:` (SCP form),
-  `https://`, or `http://`; userinfo and ports are tolerated. It returns
-  404 only when the directory is not a git repo, has no `origin` remote,
-  or `origin` uses an unsupported scheme (e.g. `git://`, `file://`). The
-  frontend hides the "Open in GitHub" link for local nodes when 404.
+- The API is ConnectRPC: `POST /ravelact.browse.v1.BrowseService/<RpcName>`
+  with a JSON or protobuf body (there are no `/api/*` routes).
+  `BrowseService/GetRepo` returns 200 with `{host, owner, repo, ref}` when
+  `origin` parses as `owner/repo` over `ssh://`, `git@host:` (SCP form),
+  `https://`, or `http://`; userinfo and ports are tolerated, and the host is
+  not checked against GitHub. Otherwise it returns 404 (`not_found`), e.g.
+  when the directory is not a git repo, has no `origin` remote, `origin` is a
+  local path or uses an unsupported scheme (`git://`, `file://`), or its path
+  is not exactly `owner/repo`. The frontend hides the "Open in GitHub" link
+  for local nodes when 404.
 
 ```sh
 ravelact browse                          # opens http://127.0.0.1:<auto>/

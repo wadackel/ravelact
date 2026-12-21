@@ -12,7 +12,7 @@
 //
 // Trust boundary: the inbound ArrayBuffer is `postMessage`-d only by
 // `graph-layout.ts:runInWorker`, which sits in the same same-origin
-// SPA bundle. The payload itself originates from `/api/graph` —
+// SPA bundle. The payload itself originates from `BrowseService/GetGraph` —
 // served by the local `ravelact` process bound to `127.0.0.1`, i.e.
 // the operator's own machine — so `JSON.parse` here is processing
 // data from a trusted local source, not arbitrary network input.
