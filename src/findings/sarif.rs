@@ -11,8 +11,8 @@
 //! finer severity is recovered in priority order:
 //!
 //! 1. `properties["security-severity"]` (GitHub convention, a 0–10 number)
-//! 2. `result.rank` (SARIF, 0–100; an absent or negative rank means "unknown"
-//!    and is skipped)
+//! 2. `result.rank` (SARIF, 0–100; an absent or out-of-range rank means
+//!    "unknown" and is skipped)
 //! 3. a known per-result severity property from [`SEVERITY_PROPERTY_KEYS`]
 //!    (e.g. zizmor emits `properties["zizmor/severity"] = "High"`)
 //! 4. the SARIF `level`, resolving the result-level value against the rule's
@@ -273,9 +273,10 @@ fn recover_severity(result: &SarifResult, rule: Option<&SarifRule>) -> Severity 
     {
         return sev;
     }
-    // 2. SARIF rank (0–100). Absent defaults to -1.0, "unknown" (§3.27.25),
-    //    which must not override the level.
-    if let Some(rank) = result.rank.filter(|r| *r >= 0.0) {
+    // 2. SARIF rank (0–100). Absent defaults to -1.0, "unknown" (§3.27.25);
+    //    that and any other out-of-range value is not a score and must not
+    //    override the level.
+    if let Some(rank) = result.rank.filter(|r| (0.0..=100.0).contains(r)) {
         return severity_from_rank(rank);
     }
     // 3. known per-result severity property (e.g. zizmor/severity).
@@ -788,12 +789,14 @@ mod tests {
     fn unknown_rank_does_not_override_level() {
         let json = doc(
             r#"{ "ruleId": "a", "level": "error", "rank": -1, "locations": [] },
-               { "ruleId": "b", "level": "error", "rank": 0, "locations": [] }"#,
+               { "ruleId": "b", "level": "error", "rank": 0, "locations": [] },
+               { "ruleId": "c", "level": "note", "rank": 250, "locations": [] }"#,
             "",
         );
         let f = parse(&json).unwrap();
         assert_eq!(f[0].severity, Severity::Error);
         assert_eq!(f[1].severity, Severity::Info);
+        assert_eq!(f[2].severity, Severity::Low);
     }
 
     #[test]
