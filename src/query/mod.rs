@@ -69,10 +69,8 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
     let act_ids: std::collections::HashSet<&str> =
         ir.actions.iter().map(|a| a.id.0.as_str()).collect();
 
-    // Build the workflow_run name index once so dangling-name detection is O(n).
     let wr_index = wr::build_index(ir);
-    let (_resolved, dangling_wr) = wr::partition_workflow_run_names(ir, &wr_index);
-    for (declaring_id, raw_name) in dangling_wr {
+    for (declaring_id, raw_name) in wr::dangling_workflow_run_names(ir, &wr_index) {
         // Locate the source file for the declaring workflow.
         if let Some(declaring_wf) = ir.workflows.iter().find(|w| &w.id == declaring_id) {
             findings.push(WiringFinding {
@@ -90,9 +88,9 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
     // Dangling annotations carried by composite action manifests / steps.
     for action in &ir.actions {
         let file = action.source.file.clone();
-        push_dangling(&file, &action.annotations, &mut findings);
+        push_dangling(&file, &action.annotations, &wf_ids, &mut findings);
         for step in &action.steps {
-            push_dangling(&file, &step.annotations, &mut findings);
+            push_dangling(&file, &step.annotations, &wf_ids, &mut findings);
         }
     }
 
@@ -100,9 +98,9 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
         let file = wf.source.file.clone();
 
         // Dangling annotation findings — workflow / job / step tier.
-        push_dangling(&file, &wf.annotations, &mut findings);
+        push_dangling(&file, &wf.annotations, &wf_ids, &mut findings);
         for job in &wf.jobs {
-            push_dangling(&file, &job.annotations, &mut findings);
+            push_dangling(&file, &job.annotations, &wf_ids, &mut findings);
 
             // Job-level `uses: ./<workflow>.yml` (reusable workflow call).
             if let Some(call) = &job.calls_workflow {
@@ -121,7 +119,7 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
             }
 
             for step in &job.steps {
-                push_dangling(&file, &step.annotations, &mut findings);
+                push_dangling(&file, &step.annotations, &wf_ids, &mut findings);
 
                 // Step-level `uses: ./<path>` (local action or local workflow).
                 match step.uses.as_ref() {
@@ -156,9 +154,9 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
                 let Some(body) = &step.run else {
                     continue;
                 };
-                let step_line = step.source.line.unwrap_or(0);
+                let body_line = step.run_line.or(step.source.line).unwrap_or(0);
                 for (offset, line) in body.lines().enumerate() {
-                    let line_no = step_line.saturating_add(offset);
+                    let line_no = body_line.saturating_add(offset);
                     let trimmed = line.trim_start();
                     // Skip comment lines (any # comment, including ravelact).
                     if trimmed.starts_with('#') {
@@ -221,18 +219,31 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
     findings
 }
 
-fn push_dangling(file: &std::path::Path, anns: &[Annotation], out: &mut Vec<WiringFinding>) {
+/// Report annotations whose target is malformed (resolved as `Dangling` by the
+/// parser) or names a workflow file that is not in the IR. The parser resolves
+/// from the path text alone, so the existence check has to happen here.
+fn push_dangling(
+    file: &std::path::Path,
+    anns: &[Annotation],
+    wf_ids: &std::collections::HashSet<&str>,
+    out: &mut Vec<WiringFinding>,
+) {
     for a in anns {
-        if let AnnotationResolution::Dangling { raw_target, reason } = &a.resolution {
-            out.push(WiringFinding {
-                file: file.to_path_buf(),
-                line: a.source_line,
-                kind: WiringKind::DanglingAnnotation {
-                    raw_target: raw_target.clone(),
-                    reason: reason.clone(),
-                },
-            });
-        }
+        let (raw_target, reason) = match &a.resolution {
+            AnnotationResolution::Dangling { raw_target, reason } => {
+                (raw_target.clone(), reason.clone())
+            }
+            AnnotationResolution::Resolved { target } if !wf_ids.contains(target.0.as_str()) => (
+                target.0.clone(),
+                "target workflow does not exist".to_string(),
+            ),
+            AnnotationResolution::Resolved { .. } => continue,
+        };
+        out.push(WiringFinding {
+            file: file.to_path_buf(),
+            line: a.source_line,
+            kind: WiringKind::DanglingAnnotation { raw_target, reason },
+        });
     }
 }
 
@@ -254,14 +265,78 @@ fn workflow_basename(s: &str) -> &str {
     s.rsplit('/').next().unwrap_or(s)
 }
 
-/// Extract the literal `<ref>` token from `gh workflow run <ref>` if present,
-/// where `<ref>` is the first whitespace-delimited token after `run`. Returns
-/// None when the line does not match, or when the token is empty / starts
-/// with `$` / `"` / `'` (variable expansion or quoted string — documented
-/// false negative).
+/// `gh workflow run` flags that consume the next token as their value when it
+/// is not attached (`--ref main`, `-f key=value`). `-R/--repo` is inherited
+/// from `gh workflow`; `--json` takes no value.
+/// Source: https://cli.github.com/manual/gh_workflow_run
+const GH_WORKFLOW_RUN_VALUE_FLAGS: &[&str] = &[
+    "-f",
+    "--raw-field",
+    "-F",
+    "--field",
+    "-r",
+    "--ref",
+    "-R",
+    "--repo",
+];
+
+/// True for a word that ends the `gh` command or starts something that is
+/// not one of its arguments: a comment or a redirection (`> f`, `2>&1`,
+/// `&> f`).
+fn ends_command(word: &str) -> bool {
+    let redirect = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    matches!(word, ";" | "&&" | "||" | "|" | "|&" | "&" | "\\")
+        || word.starts_with('#')
+        || word.starts_with("&>")
+        || redirect.starts_with(['>', '<'])
+}
+
+/// Split one line into shell words, each kept as its raw text with quotes
+/// and escapes in place: whitespace splits only outside quotes, and `\`
+/// escapes the next character outside single quotes. `split_whitespace`
+/// would cut `-f "title=Release v1"` in two, and `shlex` drops the quotes
+/// that tell a quoted target (a documented false negative) from a literal.
+fn shell_words(line: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut quote: Option<char> = None;
+    let mut chars = line.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if quote.is_none() && c.is_whitespace() {
+            if let Some(s) = start.take() {
+                words.push(&line[s..i]);
+            }
+            continue;
+        }
+        start.get_or_insert(i);
+        match (quote, c) {
+            (Some('\''), '\'') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some('"'), '"') => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        words.push(&line[s..]);
+    }
+    words
+}
+
+/// Extract the literal `<ref>` token from `gh workflow run [flags] <ref>` if
+/// present: the first positional token after `run`, skipping flags and the
+/// values of the flags listed in [`GH_WORKFLOW_RUN_VALUE_FLAGS`]. Returns None
+/// when the line does not match, when the command ends before a positional
+/// (`;`, `&&`, `|`, `\` line continuation, a `#` comment, a redirection,
+/// a quoted flag value left open to the next line), or when the token starts with
+/// `$` / `"` / `'` (variable expansion or quoted string — documented false
+/// negative).
 fn extract_gh_workflow_run(line: &str) -> Option<&str> {
     // Walk tokens; first three must be exactly `gh`, `workflow`, `run`.
-    let mut tokens = line.split_whitespace();
+    let mut tokens = shell_words(line).into_iter();
     if tokens.next()? != "gh" {
         return None;
     }
@@ -271,7 +346,23 @@ fn extract_gh_workflow_run(line: &str) -> Option<&str> {
     if tokens.next()? != "run" {
         return None;
     }
-    let target = tokens.next()?;
+    let target = loop {
+        let token = tokens.next()?;
+        if ends_command(token) {
+            return None;
+        }
+        if token.starts_with('-') {
+            let mut last = token;
+            if GH_WORKFLOW_RUN_VALUE_FLAGS.contains(&token) {
+                last = tokens.next()?;
+            }
+            if last.ends_with([';', '&', '|']) {
+                return None;
+            }
+            continue;
+        }
+        break token;
+    };
     // Reject variable / quoted forms; only literal targets are supported.
     if target.starts_with('$') || target.starts_with('"') || target.starts_with('\'') {
         return None;
@@ -314,6 +405,7 @@ mod wiring_tests {
                         name: None,
                         uses: None,
                         run: run_body.map(|s| s.to_string()),
+                        run_line: None,
                         if_expr: None,
                         with: Default::default(),
                         env: Default::default(),
@@ -355,6 +447,121 @@ mod wiring_tests {
         }
     }
 
+    fn add_workflow(ir: &mut Ir, file: &str) {
+        ir.workflows
+            .push(workflow_with_job(file, empty_job("j", file)));
+    }
+
+    fn dangling_annotations(findings: &[WiringFinding]) -> Vec<(usize, &str, &str)> {
+        findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                WiringKind::DanglingAnnotation { raw_target, reason } => {
+                    Some((f.line, raw_target.as_str(), reason.as_str()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wiring_reports_annotation_to_missing_workflow() {
+        let anns = vec![Annotation {
+            verb: AnnotationVerb::Dispatches,
+            resolution: AnnotationResolution::Resolved {
+                target: WorkflowId(".github/workflows/does-not-exist.yaml".into()),
+            },
+            source_line: 6,
+        }];
+        let ir = make_ir_with_step(Some("gh workflow run does-not-exist.yaml"), anns);
+        let findings = wiring(&ir);
+        assert_eq!(
+            dangling_annotations(&findings),
+            vec![(
+                6,
+                ".github/workflows/does-not-exist.yaml",
+                "target workflow does not exist"
+            )],
+        );
+        assert_eq!(findings.len(), 1, "annotation still pairs the dispatch");
+    }
+
+    #[test]
+    fn wiring_reports_triggers_annotation_to_missing_workflow_on_any_tier() {
+        let ann = |line| Annotation {
+            verb: AnnotationVerb::Triggers,
+            resolution: AnnotationResolution::Resolved {
+                target: WorkflowId(".github/workflows/gone.yml".into()),
+            },
+            source_line: line,
+        };
+        let mut ir = make_ir_with_step(None, vec![ann(6)]);
+        ir.workflows[0].annotations.push(ann(1));
+        ir.workflows[0].jobs[0].annotations.push(ann(3));
+        let findings = wiring(&ir);
+        let lines: Vec<usize> = dangling_annotations(&findings)
+            .iter()
+            .map(|(l, _, _)| *l)
+            .collect();
+        assert_eq!(lines, vec![1, 3, 6]);
+    }
+
+    #[test]
+    fn wiring_reports_dispatch_on_its_run_body_line() {
+        let mut ir = make_ir_with_step(Some("echo one\ngh workflow run a.yaml"), Vec::new());
+        ir.workflows[0].jobs[0].steps[0].run_line = Some(10);
+        let findings = wiring(&ir);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 11);
+    }
+
+    #[test]
+    fn extract_gh_workflow_run_skips_flags_before_the_workflow() {
+        for line in [
+            "gh workflow run -f x=1 d.yaml",
+            "gh workflow run --ref main d.yaml",
+            "gh workflow run d.yaml -f x=1",
+            "gh workflow run --raw-field x=1 -F y=@f --field z=2 d.yaml",
+            "gh workflow run -r main -R owner/repo d.yaml",
+            "gh workflow run --repo owner/repo --ref=main -fx=1 d.yaml",
+            "gh workflow run --json d.yaml",
+            "gh workflow run -- d.yaml",
+            "gh workflow run -f \"title=Release v1\" d.yaml",
+            "gh workflow run --raw-field='note=a b c' d.yaml",
+            "gh workflow run -f'k=x y' -r main d.yaml",
+            "gh workflow run -f \"title=Bob's\" d.yaml",
+            "gh workflow run --raw-field=\"name=O'Brien\" d.yaml",
+            "gh workflow run -f msg=it\\'s d.yaml",
+            "gh workflow run -f \"msg=say \\\"hi there\\\"\" d.yaml",
+            "gh workflow run -f \"x=it's\" d.yaml --ref 'a b'",
+        ] {
+            assert_eq!(extract_gh_workflow_run(line), Some("d.yaml"), "{line}");
+        }
+    }
+
+    #[test]
+    fn extract_gh_workflow_run_returns_none_without_a_positional() {
+        for line in [
+            "gh workflow run -f x=1",
+            "gh workflow run --ref",
+            "gh workflow run -f x=1 && echo done",
+            "gh workflow run --ref main | tee out",
+            "gh workflow run --ref main \\",
+            "gh workflow run -f x=1 \"$WF\"",
+            "gh workflow run --ref main; echo done",
+            "gh workflow run -f x=1& wait",
+            "gh workflow run --ref main # deploy.yml",
+            "gh workflow run --ref main > out.log",
+            "gh workflow run --ref main 2>&1 | tee log",
+            "gh workflow run --ref main |& tee log",
+            "gh workflow run --ref main 2> err.log",
+            "gh workflow run --ref main &>out.log",
+            "gh workflow run -f \"title=Release v1 \\",
+        ] {
+            assert_eq!(extract_gh_workflow_run(line), None, "{line}");
+        }
+    }
+
     #[test]
     fn wiring_detects_unannotated_dispatch() {
         let ir = make_ir_with_step(Some("gh workflow run target.yml"), Vec::new());
@@ -373,11 +580,12 @@ mod wiring_tests {
         let anns = vec![Annotation {
             verb: AnnotationVerb::Dispatches,
             resolution: AnnotationResolution::Resolved {
-                target: WorkflowId("target.yml".into()),
+                target: WorkflowId(".github/workflows/target.yml".into()),
             },
             source_line: 6,
         }];
-        let ir = make_ir_with_step(Some("gh workflow run target.yml"), anns);
+        let mut ir = make_ir_with_step(Some("gh workflow run target.yml"), anns);
+        add_workflow(&mut ir, ".github/workflows/target.yml");
         let findings = wiring(&ir);
         assert!(
             findings.is_empty(),
@@ -443,6 +651,7 @@ mod wiring_tests {
                     name: None,
                     uses: None,
                     run: Some(":".into()),
+                    run_line: None,
                     if_expr: None,
                     with: Default::default(),
                     env: Default::default(),
@@ -733,6 +942,7 @@ mod wiring_tests {
             name: None,
             uses: None,
             run: None,
+            run_line: None,
             if_expr: None,
             with: Default::default(),
             env: Default::default(),
@@ -867,11 +1077,12 @@ mod wiring_tests {
         let anns = vec![Annotation {
             verb: AnnotationVerb::Dispatches,
             resolution: AnnotationResolution::Resolved {
-                target: WorkflowId("foo.yml".into()),
+                target: WorkflowId(".github/workflows/foo.yml".into()),
             },
             source_line: 4,
         }];
-        let ir = make_ir_with_step(Some(body), anns);
+        let mut ir = make_ir_with_step(Some(body), anns);
+        add_workflow(&mut ir, ".github/workflows/foo.yml");
         let findings = wiring(&ir);
         assert!(
             findings.is_empty(),

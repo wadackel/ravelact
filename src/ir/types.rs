@@ -547,10 +547,15 @@ fn sequential_match(patterns: &[String], value: &str) -> bool {
     hit
 }
 
+/// Compiles one GitHub filter pattern (no leading `!` handling) into an
+/// anchored regex, for callers that match one pattern against many values.
+/// See [`RefFilter::matches`] for the accepted syntax.
+pub(crate) fn compile_filter_pattern(pattern: &str) -> Result<regex::Regex, String> {
+    pattern_to_regex(pattern).and_then(|re| regex::Regex::new(&re).map_err(|e| e.to_string()))
+}
+
 fn glob_match(pattern: &str, value: &str) -> bool {
-    let compiled =
-        pattern_to_regex(pattern).and_then(|re| regex::Regex::new(&re).map_err(|e| e.to_string()));
-    match compiled {
+    match compile_filter_pattern(pattern) {
         Ok(re) => re.is_match(value),
         Err(e) => {
             eprintln!("warn: unsupported filter pattern `{pattern}`: {e}");
@@ -913,6 +918,12 @@ pub struct Step {
     /// `run:` block body. `None` when the step has no `run:`.
     /// Multiline scalars (`|`, `>`, `>-`) are joined into a single string by the YAML parser.
     pub run: Option<String>,
+    /// Source line of the first line of the `run:` body: the line after
+    /// `run: |` for a block scalar, the `run:` line for a one-line value.
+    /// Lines of `run` map 1:1 onto source lines only for literal (`|`) and
+    /// one-line bodies; folded (`>`) and multi-line plain bodies join lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_line: Option<usize>,
     pub if_expr: Option<String>,
     /// Step-level `with:` (raw scalar strings keyed by input name).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1184,6 +1195,7 @@ mod tests {
             name: None,
             uses: None,
             run: Some("echo hi".into()),
+            run_line: None,
             if_expr: None,
             with: Default::default(),
             env: Default::default(),

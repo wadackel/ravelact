@@ -262,6 +262,7 @@ mod tests {
             name: None,
             uses,
             run: None,
+            run_line: None,
             if_expr: None,
             with: Default::default(),
             env: Default::default(),

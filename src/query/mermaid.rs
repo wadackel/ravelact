@@ -337,17 +337,14 @@ fn render_impl(ir: &Ir, scope: Option<&str>, overlay: Option<&GraphOverlay>) -> 
             let wf = wf_lookup.get(wf_id_str.as_str()).unwrap();
             for trigger in &wf.triggers {
                 if let Some(EventExtras::WorkflowRun { workflows }) = &trigger.extras {
-                    for upstream_name in workflows {
-                        let targets = wr::resolve_name(&wr_name_index, upstream_name);
-                        if targets.is_empty() {
-                            comments.insert(format!("workflow_run unresolved: {upstream_name}"));
-                        } else {
-                            for upstream_id in targets {
-                                if reachable_wf.contains(&upstream_id.0) {
-                                    wr_edges.push((upstream_id.0.clone(), alias.clone()));
-                                    canonical.insert(upstream_id.0.clone());
-                                }
-                            }
+                    let resolution = wr::resolve_workflows(&wr_name_index, workflows);
+                    for upstream_name in resolution.unmatched {
+                        comments.insert(format!("workflow_run unresolved: {upstream_name}"));
+                    }
+                    for upstream_id in resolution.matched {
+                        if reachable_wf.contains(&upstream_id.0) {
+                            wr_edges.push((upstream_id.0.clone(), alias.clone()));
+                            canonical.insert(upstream_id.0.clone());
                         }
                     }
                 }
@@ -916,6 +913,7 @@ mod tests {
             name: None,
             uses,
             run: None,
+            run_line: None,
             if_expr: None,
             with: Default::default(),
             env: Default::default(),

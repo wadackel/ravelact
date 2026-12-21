@@ -312,6 +312,7 @@ mod tests {
             name: None,
             uses,
             run,
+            run_line: None,
             if_expr: None,
             with: BTreeMap::new(),
             env: BTreeMap::new(),

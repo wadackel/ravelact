@@ -42,7 +42,7 @@ expression: projection
       "subpath": "analyze"
     }
   ],
-  "schema_version": 10,
+  "schema_version": 11,
   "workflows": [
     {
       "id": ".github/workflows/_reusable.yml",

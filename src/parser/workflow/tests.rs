@@ -2470,3 +2470,40 @@ jobs:
         );
     }
 }
+
+#[test]
+fn step_run_line_points_at_first_body_line() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    // Line numbers are 1-based; the content starts on line 1.
+    let path = write_workflow(
+        root,
+        ".github/workflows/t.yaml",
+        "on: workflow_dispatch
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: x
+        env:
+          A: b
+        run: |
+          echo one
+          gh workflow run a.yaml
+      - run: |
+          gh workflow run b.yaml
+      - run: gh workflow run c.yaml
+      - run: |  # comment
+
+          gh workflow run d.yaml
+      - run: \"\\ngh workflow run e.yaml\"
+      - uses: actions/checkout@v4
+",
+    );
+    let (wf, _) = parse_workflow(&path, root).unwrap();
+    let lines: Vec<Option<usize>> = wf.jobs[0].steps.iter().map(|s| s.run_line).collect();
+    assert_eq!(
+        lines,
+        vec![Some(10), Some(13), Some(14), Some(16), Some(18), None]
+    );
+}
