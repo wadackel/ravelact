@@ -7,8 +7,16 @@ inputs:
 runs:
   using: composite
   steps:
+    # Pinned because Determinate Nix 3.25.0 adds a 10th ValidPaths column that
+    # cache-nix-action's store DB merge rejects on every cache hit
+    # (nix-community/cache-nix-action#372). The `nix3.24` key segment below keeps
+    # caches saved by 3.25.0 from being restored; change both together.
     - uses: DeterminateSystems/nix-installer-action@v22
+      with:
+        source-tag: v3.24.5
+    - shell: bash
+      run: nix --version
     - uses: nix-community/cache-nix-action@v7.0.2
       with:
-        primary-key: ${{ inputs.cache-key-prefix }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock', 'rust-toolchain.toml') }}
-        restore-prefixes-first-match: ${{ inputs.cache-key-prefix }}-
+        primary-key: ${{ inputs.cache-key-prefix }}-nix3.24-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock', 'rust-toolchain.toml') }}
+        restore-prefixes-first-match: ${{ inputs.cache-key-prefix }}-nix3.24-
