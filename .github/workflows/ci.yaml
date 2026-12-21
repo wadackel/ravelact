@@ -84,7 +84,9 @@ jobs:
         run: nix develop --command just lint-actions
 
   frontend:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 does not support chromium on ubuntu 26.04 (ubuntu-latest).
+    # Lift this pin once the pinned @playwright/test supports it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6.0.3
