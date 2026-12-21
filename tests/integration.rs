@@ -3737,7 +3737,7 @@ fn orphans_markdown_keeps_table_shape_for_pipe_and_backtick_names() {
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
     assert!(
         stdout.contains(
-            "| reusable-workflow | <code>.github/workflows/or&#124;ph`an.yaml</code> | unused |"
+            "| reusable-workflow | <code>.github/workflows/or&#124;ph&#96;an.yaml</code> | unused |"
         ),
         "unescaped orphan row: {stdout}"
     );
@@ -3792,7 +3792,7 @@ fn markdown_findings_section_is_a_nested_list_with_escaped_text() {
     assert!(
         stdout.ends_with(
             "#### Findings on orphans (prefer deletion)\n\n\
-- <code>.github/workflows/or&#124;ph`an.yaml</code>\n  \
+- <code>.github/workflows/or&#124;ph&#96;an.yaml</code>\n  \
 - \\[zizmor/medium\\] a\\|b\\`c\\_d (L1)\n  \
 - \\[zizmor/medium\\] second (L3)\n"
         ),
