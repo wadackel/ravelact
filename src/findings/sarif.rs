@@ -11,13 +11,18 @@
 //! finer severity is recovered in priority order:
 //!
 //! 1. `properties["security-severity"]` (GitHub convention, a 0–10 number)
-//! 2. `result.rank` (SARIF, 0–100)
+//! 2. `result.rank` (SARIF, 0–100; an absent or out-of-range rank means
+//!    "unknown" and is skipped)
 //! 3. a known per-result severity property from [`SEVERITY_PROPERTY_KEYS`]
 //!    (e.g. zizmor emits `properties["zizmor/severity"] = "High"`)
 //! 4. the SARIF `level`, resolving the result-level value against the rule's
 //!    `defaultConfiguration.level`.
 
-use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 use super::model::{Finding, FindingId, FindingSource, FindingTag, Location, Severity};
@@ -27,17 +32,33 @@ use super::model::{Finding, FindingId, FindingSource, FindingTag, Location, Seve
 /// list as new SARIF-emitting tools are adopted.
 const SEVERITY_PROPERTY_KEYS: &[&str] = &["zizmor/severity", "severity"];
 
+/// SARIF lets many array properties be `null` (notably `results`, §3.14.23);
+/// read `null` the same as an absent property.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 struct SarifDoc {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     runs: Vec<SarifRun>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SarifRun {
     tool: SarifTool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     results: Vec<SarifResult>,
+    #[serde(
+        default,
+        rename = "originalUriBaseIds",
+        deserialize_with = "null_as_default"
+    )]
+    original_uri_base_ids: HashMap<String, Option<SarifArtifactLocation>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,7 +70,7 @@ struct SarifTool {
 struct SarifDriver {
     #[serde(default)]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     rules: Vec<SarifRule>,
 }
 
@@ -83,16 +104,34 @@ struct SarifText {
 struct SarifResult {
     #[serde(default, rename = "ruleId")]
     rule_id: Option<String>,
+    #[serde(default, rename = "ruleIndex")]
+    rule_index: Option<i64>,
+    #[serde(default)]
+    rule: Option<SarifRuleReference>,
     #[serde(default)]
     level: Option<String>,
     #[serde(default)]
     rank: Option<f64>,
     #[serde(default)]
     message: Option<SarifText>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     locations: Vec<SarifLocation>,
     #[serde(default)]
     properties: Map<String, Value>,
+}
+
+/// `result.rule` (§3.27.7): a reference to the rule descriptor, usable in
+/// place of `ruleId` / `ruleIndex`.
+#[derive(Debug, Deserialize)]
+struct SarifRuleReference {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    index: Option<i64>,
+    /// Present when the index points into an extension's rules, not the
+    /// driver's.
+    #[serde(default, rename = "toolComponent")]
+    tool_component: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,6 +152,8 @@ struct SarifPhysicalLocation {
 struct SarifArtifactLocation {
     #[serde(default)]
     uri: Option<String>,
+    #[serde(default, rename = "uriBaseId")]
+    uri_base_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,11 +178,11 @@ pub fn parse(json: &str) -> anyhow::Result<Vec<Finding>> {
         let rules = RuleIndex::build(&run.tool.driver.rules);
 
         for result in &run.results {
-            let rule_id = result.rule_id.clone().unwrap_or_default();
-            let rule = rules.get(&rule_id);
+            let rule = rules.resolve(result);
+            let rule_id = result_rule_id(result, rule);
 
             let severity = recover_severity(result, rule);
-            let location = result_location(result);
+            let location = result_location(result, &run.original_uri_base_ids);
             let message = result
                 .message
                 .as_ref()
@@ -167,20 +208,61 @@ pub fn parse(json: &str) -> anyhow::Result<Vec<Finding>> {
     Ok(findings)
 }
 
-/// Lookup of rule metadata by rule id within a single run.
+/// Lookup of rule metadata within a single run.
 struct RuleIndex<'a> {
-    by_id: std::collections::HashMap<&'a str, &'a SarifRule>,
+    rules: &'a [SarifRule],
+    by_id: HashMap<&'a str, &'a SarifRule>,
 }
 
 impl<'a> RuleIndex<'a> {
     fn build(rules: &'a [SarifRule]) -> RuleIndex<'a> {
         let by_id = rules.iter().map(|r| (r.id.as_str(), r)).collect();
-        RuleIndex { by_id }
+        RuleIndex { rules, by_id }
     }
 
-    fn get(&self, rule_id: &str) -> Option<&'a SarifRule> {
-        self.by_id.get(rule_id).copied()
+    /// Resolve a result's rule descriptor: by id (`ruleId`, else `rule.id`)
+    /// first, then by array index (`ruleIndex`, else `rule.index`).
+    fn resolve(&self, result: &SarifResult) -> Option<&'a SarifRule> {
+        let by_id = result_explicit_rule_id(result).and_then(|id| self.by_id.get(id).copied());
+        by_id.or_else(|| {
+            if result
+                .rule
+                .as_ref()
+                .is_some_and(|r| r.tool_component.is_some())
+            {
+                return None;
+            }
+            let index = result
+                .rule_index
+                .or_else(|| result.rule.as_ref().and_then(|r| r.index))?;
+            let rule = self.rules.get(usize::try_from(index).ok()?)?;
+            // An id that names some other rule is not made right by the index.
+            match result_explicit_rule_id(result) {
+                // Hierarchical ids (`CA2101/1`) extend the descriptor's id.
+                Some(id) => {
+                    (id == rule.id || id.starts_with(&format!("{}/", rule.id))).then_some(rule)
+                }
+                None => Some(rule),
+            }
+        })
     }
+}
+
+fn result_explicit_rule_id(result: &SarifResult) -> Option<&str> {
+    result
+        .rule_id
+        .as_deref()
+        .or_else(|| result.rule.as_ref().and_then(|r| r.id.as_deref()))
+        .filter(|id| !id.is_empty())
+}
+
+/// The id a result reports: its own `ruleId` / `rule.id`, else the id of the
+/// descriptor it pointed at by index.
+fn result_rule_id(result: &SarifResult, rule: Option<&SarifRule>) -> String {
+    result_explicit_rule_id(result)
+        .map(str::to_string)
+        .or_else(|| rule.map(|r| r.id.clone()))
+        .unwrap_or_default()
 }
 
 /// Recover a normalized severity using the documented priority order.
@@ -191,8 +273,10 @@ fn recover_severity(result: &SarifResult, rule: Option<&SarifRule>) -> Severity 
     {
         return sev;
     }
-    // 2. SARIF rank (0–100).
-    if let Some(rank) = result.rank {
+    // 2. SARIF rank (0–100). Absent defaults to -1.0, "unknown" (§3.27.25);
+    //    that and any other out-of-range value is not a score and must not
+    //    override the level.
+    if let Some(rank) = result.rank.filter(|r| (0.0..=100.0).contains(r)) {
         return severity_from_rank(rank);
     }
     // 3. known per-result severity property (e.g. zizmor/severity).
@@ -300,21 +384,31 @@ fn collect_tags(rule: &SarifRule) -> Vec<FindingTag> {
         .unwrap_or_default()
 }
 
-/// Take the primary (`locations[0]`) physical location. Paths are normalized
-/// to forward slashes; absolute / `file://` prefixes are left for the
-/// attachment resolver to reconcile against IR node ids.
-fn result_location(result: &SarifResult) -> Location {
+/// Take the primary (`locations[0]`) physical location. The URI is resolved
+/// against `originalUriBaseIds`, percent-decoded and reduced to a forward-slash
+/// path; an absolute path is left for the attachment resolver to reconcile
+/// against the repository root.
+fn result_location(
+    result: &SarifResult,
+    bases: &HashMap<String, Option<SarifArtifactLocation>>,
+) -> Location {
     let phys = result
         .locations
         .first()
         .and_then(|l| l.physical_location.as_ref());
-    let uri = phys
-        .and_then(|p| p.artifact_location.as_ref())
-        .and_then(|a| a.uri.clone())
+    let artifact = phys.and_then(|p| p.artifact_location.as_ref());
+    let uri = artifact
+        .map(|a| resolve_uri(a, bases, 0))
         .unwrap_or_default();
     let region = phys.and_then(|p| p.region.as_ref());
+    let unbased_path = artifact
+        .filter(|a| a.uri_base_id.is_some())
+        .map(|a| relative_tail(a, bases, 0))
+        .filter(|tail| !tail.is_empty() && *tail != uri)
+        .map(|tail| PathBuf::from(normalize_uri(&tail)));
     Location {
         path: normalize_uri(&uri).into(),
+        unbased_path,
         start_line: region.and_then(|r| r.start_line),
         start_column: region.and_then(|r| r.start_column),
         end_line: region.and_then(|r| r.end_line),
@@ -322,10 +416,92 @@ fn result_location(result: &SarifResult) -> Location {
     }
 }
 
-/// Normalize a SARIF artifact URI to a plain repo-relative forward-slash path.
+/// Guards against `originalUriBaseIds` entries that refer to each other.
+const MAX_URI_BASE_DEPTH: usize = 8;
+
+/// Join a relative `uri` onto the base named by `uriBaseId` (§3.4.4). A base
+/// id absent from `originalUriBaseIds` (e.g. `%SRCROOT%`) leaves the `uri`
+/// relative to the repository root, which is what the resolver assumes anyway.
+fn resolve_uri(
+    location: &SarifArtifactLocation,
+    bases: &HashMap<String, Option<SarifArtifactLocation>>,
+    depth: usize,
+) -> String {
+    let uri = location.uri.clone().unwrap_or_default();
+    if is_absolute_uri(&uri) || depth >= MAX_URI_BASE_DEPTH {
+        return uri;
+    }
+    let base = location
+        .uri_base_id
+        .as_deref()
+        .and_then(|id| bases.get(id)?.as_ref())
+        .map(|b| resolve_uri(b, bases, depth + 1))
+        .filter(|b| !b.is_empty());
+    match base {
+        Some(base) => join_base(&base, &uri),
+        None => uri,
+    }
+}
+
+/// The part of the joined URI that comes from relative references only: the
+/// chain of `uri`s up to, not including, the first absolute base. Empty when
+/// the location itself is absolute.
+fn relative_tail(
+    location: &SarifArtifactLocation,
+    bases: &HashMap<String, Option<SarifArtifactLocation>>,
+    depth: usize,
+) -> String {
+    let uri = location.uri.clone().unwrap_or_default();
+    if is_absolute_uri(&uri) || depth >= MAX_URI_BASE_DEPTH {
+        return String::new();
+    }
+    let prefix = location
+        .uri_base_id
+        .as_deref()
+        .and_then(|id| bases.get(id)?.as_ref())
+        .map(|b| relative_tail(b, bases, depth + 1))
+        .unwrap_or_default();
+    join_base(&prefix, &uri)
+}
+
+fn join_base(base: &str, uri: &str) -> String {
+    if base.is_empty() || base.ends_with('/') {
+        format!("{base}{uri}")
+    } else {
+        format!("{base}/{uri}")
+    }
+}
+
+fn is_absolute_uri(uri: &str) -> bool {
+    uri.starts_with('/') || uri.starts_with('\\') || uri.to_ascii_lowercase().starts_with("file:")
+}
+
+/// Normalize a SARIF artifact URI to a forward-slash path: `file:` URIs lose
+/// their scheme (and `localhost` authority), percent-escapes are decoded.
+/// The result is repo-relative unless the URI was absolute.
 fn normalize_uri(uri: &str) -> String {
-    let trimmed = uri.strip_prefix("file://").unwrap_or(uri);
-    trimmed.replace('\\', "/")
+    let without_scheme = match uri.get(..5) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("file:") => {
+            let rest = &uri[5..];
+            match rest.strip_prefix("//") {
+                // `file:///abs` and `file://localhost/abs` are absolute;
+                // `file://rel/path` is a non-standard relative form.
+                Some(authority_and_path) => authority_and_path
+                    .strip_prefix("localhost")
+                    .filter(|path| path.starts_with('/'))
+                    .unwrap_or(authority_and_path),
+                None => rest,
+            }
+        }
+        _ => uri,
+    };
+    let decoded = percent_decode_str(without_scheme).decode_utf8_lossy();
+    let path = decoded.replace('\\', "/");
+    // `file:///C:/x` decodes to `/C:/x`; drop the slash before a drive letter.
+    match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => path[1..].to_string(),
+        _ => path,
+    }
 }
 
 fn synthesize_id(source: &FindingSource, rule_id: &str, location: &Location) -> FindingId {
@@ -532,6 +708,177 @@ mod tests {
         let f = parse(&json).unwrap();
         assert_eq!(f[0].id, FindingId("zizmor:r:a.yml:1:2".to_string()));
         assert_ne!(f[0].id, f[1].id);
+    }
+
+    fn path_of(uri: &str, run_extra: &str) -> String {
+        let json = format!(
+            r#"{{"runs":[{{"tool":{{"driver":{{"name":"t"}}}}{run_extra},"results":[
+                {{"ruleId":"r","locations":[{{"physicalLocation":{{
+                    "artifactLocation":{uri}}}}}]}}]}}]}}"#
+        );
+        parse(&json).unwrap()[0]
+            .location
+            .path
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn decodes_percent_escapes_in_uri() {
+        assert_eq!(
+            path_of(r#"{"uri":".github/workflows/my%20wf.yaml"}"#, ""),
+            ".github/workflows/my wf.yaml"
+        );
+    }
+
+    #[test]
+    fn file_uris_become_absolute_paths() {
+        assert_eq!(
+            path_of(r#"{"uri":"file:///repo/a%20b/ci.yml"}"#, ""),
+            "/repo/a b/ci.yml"
+        );
+        assert_eq!(
+            path_of(r#"{"uri":"file://localhost/repo/ci.yml"}"#, ""),
+            "/repo/ci.yml"
+        );
+        assert_eq!(
+            path_of(r#"{"uri":"file:///C:/repo/ci.yml"}"#, ""),
+            "C:/repo/ci.yml"
+        );
+    }
+
+    #[test]
+    fn uri_base_id_is_joined_onto_original_uri_base_ids() {
+        let bases = r#","originalUriBaseIds":{
+            "WF":{"uri":".github/workflows/"},
+            "ROOT":{"uri":"file:///repo"},
+            "SUB":{"uri":"sub/","uriBaseId":"ROOT"}}"#;
+        assert_eq!(
+            path_of(r#"{"uri":"ci.yml","uriBaseId":"WF"}"#, bases),
+            ".github/workflows/ci.yml"
+        );
+        assert_eq!(
+            path_of(r#"{"uri":"ci.yml","uriBaseId":"SUB"}"#, bases),
+            "/repo/sub/ci.yml"
+        );
+    }
+
+    #[test]
+    fn unknown_uri_base_id_stays_relative_to_the_root() {
+        assert_eq!(
+            path_of(r#"{"uri":"a/ci.yml","uriBaseId":"%SRCROOT%"}"#, ""),
+            "a/ci.yml"
+        );
+    }
+
+    #[test]
+    fn cyclic_uri_base_ids_terminate() {
+        let bases = r#","originalUriBaseIds":{
+            "A":{"uri":"a/","uriBaseId":"B"},"B":{"uri":"b/","uriBaseId":"A"}}"#;
+        let path = path_of(r#"{"uri":"ci.yml","uriBaseId":"A"}"#, bases);
+        assert!(path.ends_with("ci.yml"));
+    }
+
+    #[test]
+    fn null_results_and_rules_are_empty() {
+        let json = r#"{"runs":[{"tool":{"driver":{"name":"t","rules":null}},"results":null}]}"#;
+        assert!(parse(json).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_rank_does_not_override_level() {
+        let json = doc(
+            r#"{ "ruleId": "a", "level": "error", "rank": -1, "locations": [] },
+               { "ruleId": "b", "level": "error", "rank": 0, "locations": [] },
+               { "ruleId": "c", "level": "note", "rank": 250, "locations": [] }"#,
+            "",
+        );
+        let f = parse(&json).unwrap();
+        assert_eq!(f[0].severity, Severity::Error);
+        assert_eq!(f[1].severity, Severity::Info);
+        assert_eq!(f[2].severity, Severity::Low);
+    }
+
+    #[test]
+    fn rule_resolved_by_rule_index_or_rule_id() {
+        let rules = r#"{ "id": "R0", "shortDescription": { "text": "Zero" } },
+            { "id": "R1", "shortDescription": { "text": "One" },
+              "defaultConfiguration": { "level": "error" } }"#;
+        let json = doc(
+            r#"{ "ruleIndex": 1, "locations": [] },
+               { "rule": { "id": "R1" }, "locations": [] },
+               { "rule": { "index": 1 }, "locations": [] },
+               { "ruleId": "R1", "ruleIndex": 0, "locations": [] },
+               { "ruleIndex": 7, "locations": [] },
+               { "ruleIndex": -1, "locations": [] }"#,
+            rules,
+        );
+        let f = parse(&json).unwrap();
+        for finding in &f[..3] {
+            assert_eq!(finding.rule_id, "R1");
+            assert_eq!(finding.title, "One");
+            assert_eq!(finding.severity, Severity::Error);
+        }
+        // An explicit ruleId wins over a disagreeing index.
+        assert_eq!(f[3].title, "One");
+        // Out-of-range or negative indexes resolve nothing.
+        for finding in &f[4..] {
+            assert_eq!(finding.rule_id, "");
+            assert_eq!(finding.severity, Severity::Medium);
+        }
+    }
+
+    #[test]
+    fn unbased_uri_is_kept_when_a_base_was_joined() {
+        let json = r#"{"runs":[{"tool":{"driver":{"name":"t"}},
+            "originalUriBaseIds":{"ROOT":{"uri":"file:///runner/work/"},"NULL":null},
+            "results":[
+              {"ruleId":"a","locations":[{"physicalLocation":{"artifactLocation":
+                {"uri":"ci%20x.yml","uriBaseId":"ROOT"}}}]},
+              {"ruleId":"b","locations":[{"physicalLocation":{"artifactLocation":
+                {"uri":"ci.yml","uriBaseId":"NULL"}}}]},
+              {"ruleId":"c","locations":[{"physicalLocation":{"artifactLocation":
+                {"uri":"ci.yml"}}}]}]}]}"#;
+        let f = parse(json).unwrap();
+        assert_eq!(
+            f[0].location.path.to_string_lossy(),
+            "/runner/work/ci x.yml"
+        );
+        assert_eq!(
+            f[0].location
+                .unbased_path
+                .as_deref()
+                .map(|p| p.to_string_lossy()),
+            Some("ci x.yml".into())
+        );
+        assert_eq!(f[1].location.path.to_string_lossy(), "ci.yml");
+        assert_eq!(f[1].location.unbased_path, None);
+        assert_eq!(f[2].location.unbased_path, None);
+    }
+
+    #[test]
+    fn rule_index_does_not_override_an_unmatched_rule_id() {
+        let rules = r#"{ "id": "R0", "shortDescription": { "text": "Zero" } }"#;
+        let json = doc(
+            r#"{ "ruleId": "other", "ruleIndex": 0, "locations": [] },
+               { "ruleId": "other", "ruleIndex": 0,
+                 "rule": { "toolComponent": { "index": 0 } }, "locations": [] },
+               { "ruleIndex": 0, "rule": { "toolComponent": { "index": 0 } },
+                 "locations": [] }"#,
+            rules,
+        );
+        for finding in parse(&json).unwrap() {
+            assert_eq!(finding.title, finding.rule_id);
+        }
+    }
+
+    #[test]
+    fn hierarchical_rule_id_resolves_by_index() {
+        let json = doc(
+            r#"{ "ruleId": "R0/1", "ruleIndex": 0, "locations": [] }"#,
+            r#"{ "id": "R0", "shortDescription": { "text": "Zero" } }"#,
+        );
+        assert_eq!(parse(&json).unwrap()[0].title, "Zero");
     }
 
     #[test]

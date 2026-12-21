@@ -120,7 +120,7 @@ pub struct EnrichedFinding {
 /// Enrich a finding against the IR graph and derive its priority.
 pub fn enrich(ir: &Ir, finding: Finding, attachment: Attachment) -> EnrichedFinding {
     let graph_context = build_context(ir, &attachment);
-    let signals = priority_signals(&finding, &attachment, &graph_context);
+    let signals = priority_signals(&attachment, &graph_context);
     let (graph_priority, priority_reasons) = derive_priority(finding.severity, &signals);
     EnrichedFinding {
         finding,
@@ -362,11 +362,7 @@ struct PrioritySignals {
     under_test_fixtures: bool,
 }
 
-fn priority_signals(
-    finding: &Finding,
-    attachment: &Attachment,
-    ctx: &GraphContext,
-) -> PrioritySignals {
+fn priority_signals(attachment: &Attachment, ctx: &GraphContext) -> PrioritySignals {
     let risky_triggers = ctx
         .reachable_from
         .iter()
@@ -389,10 +385,12 @@ fn priority_signals(
         has_write_all,
         sensitive_write_scopes,
         is_orphan: ctx.is_orphan,
-        under_test_fixtures: matches!(
-            &attachment.node,
-            NodeRef::Workflow { .. } | NodeRef::Action { .. }
-        ) && under_test_fixtures(&finding.location.path.to_string_lossy()),
+        // The node id is repo-relative; the finding's own path may be absolute.
+        under_test_fixtures: match &attachment.node {
+            NodeRef::Workflow { id } => under_test_fixtures(&id.0),
+            NodeRef::Action { id } => under_test_fixtures(&id.0),
+            NodeRef::Unresolved { .. } => false,
+        },
     }
 }
 
@@ -614,6 +612,7 @@ mod tests {
             severity: Severity::Medium,
             location: Location {
                 path: path.into(),
+                unbased_path: None,
                 start_line: Some(1),
                 start_column: None,
                 end_line: None,
