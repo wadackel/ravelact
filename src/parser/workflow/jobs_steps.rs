@@ -393,6 +393,7 @@ pub(crate) fn parse_steps(
             run: get_field(step, "run")
                 .and_then(as_str)
                 .map(|s| s.to_string()),
+            run_line: run_body_line(step),
             if_expr: get_field(step, "if")
                 .and_then(as_str)
                 .map(|s| s.to_string()),
@@ -421,6 +422,22 @@ pub(crate) fn parse_steps(
             annotations: Vec::new(),
         })
         .collect()
+}
+
+/// Source line of the first line of a step's `run:` body. saphyr drops the
+/// scalar style, and a block scalar's span starts at its first non-blank
+/// content line, so leading blank lines (kept as `\n` in the value) are
+/// counted back. The result never goes above the `run:` key, which keeps an
+/// escaped `"\n…"` quoted value on its own line.
+fn run_body_line(step: &MarkedYaml<'_>) -> Option<usize> {
+    let YamlData::Mapping(map) = &step.data else {
+        return None;
+    };
+    let (key, value) = map.iter().find(|(k, _)| as_str(k) == Some("run"))?;
+    let body = as_str(value)?;
+    let leading_blank = body.chars().take_while(|&c| c == '\n').count();
+    let line = value.span.start.line().saturating_sub(leading_blank);
+    Some(line.max(key.span.start.line()))
 }
 
 fn parse_secrets_pass(value: Option<&MarkedYaml<'_>>) -> SecretsPass {

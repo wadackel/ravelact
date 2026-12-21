@@ -222,6 +222,7 @@ mod tests {
             name: None,
             uses,
             run: run.map(|s| s.to_string()),
+            run_line: None,
             if_expr: None,
             with: BTreeMap::new(),
             env: BTreeMap::new(),

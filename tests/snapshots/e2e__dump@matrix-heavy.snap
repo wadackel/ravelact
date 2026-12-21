@@ -78,7 +78,7 @@ expression: projection
       "subpath": null
     }
   ],
-  "schema_version": 10,
+  "schema_version": 11,
   "workflows": [
     {
       "id": ".github/workflows/audit.yml",

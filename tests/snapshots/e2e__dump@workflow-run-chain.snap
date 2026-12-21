@@ -5,7 +5,7 @@ expression: projection
 {
   "actions": [],
   "externals": [],
-  "schema_version": 10,
+  "schema_version": 11,
   "workflows": [
     {
       "id": ".github/workflows/downstream.yml",

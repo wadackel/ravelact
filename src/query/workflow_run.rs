@@ -5,13 +5,19 @@
 //! target workflow. When a workflow omits `name:`, GitHub Actions uses the relative path
 //! (e.g. `.github/workflows/build.yml`) as the effective name.
 //!
+//! Each entry is a filter pattern (`*`, `**`, `?`, `+`, `!`, `\` escape), so one entry
+//! can match several workflows. The list is evaluated like a branch filter: a later
+//! `!`-prefixed entry removes names that earlier entries matched.
+//!
 //! Name collisions (multiple workflows sharing the same `name:`) are allowed; the index
 //! therefore maps one name to a `Vec<WorkflowId>`.
 //!
-//! Spec source: Events that trigger workflows —
-//! https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+//! Spec sources:
+//! - Events that trigger workflows —
+//!   https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
+//! - Workflow syntax — https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_runworkflows
 
-use crate::ir::{EventExtras, EventKind, Ir, WorkflowId};
+use crate::ir::{compile_filter_pattern, EventExtras, EventKind, Ir, WorkflowId};
 use std::collections::BTreeMap;
 
 /// A reverse index from workflow display name → matching `WorkflowId`s.
@@ -21,8 +27,20 @@ use std::collections::BTreeMap;
 /// `Vec<WorkflowId>` value.
 pub type WorkflowRunIndex<'ir> = BTreeMap<String, Vec<&'ir WorkflowId>>;
 
-/// One entry in a partition result: `(declaring_workflow_id, name_string)`.
+/// One dangling entry: `(declaring_workflow_id, workflows_entry)`.
 pub type WorkflowRunNameRef<'ir> = (&'ir WorkflowId, &'ir str);
+
+/// The outcome of evaluating one `workflow_run.workflows` list.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WorkflowRunResolution<'ir, 'p> {
+    /// Workflows the list selects, in index (name) order.
+    pub matched: Vec<&'ir WorkflowId>,
+    /// Positive entries that match no local workflow name, including entries
+    /// whose pattern syntax is malformed. `!` entries are never listed: they
+    /// only subtract, so matching nothing is not a wiring mistake, and a
+    /// malformed `!` entry subtracts nothing.
+    pub unmatched: Vec<&'p str>,
+}
 
 /// Build a name → `WorkflowId` reverse index for `workflow_run` resolution.
 ///
@@ -41,55 +59,70 @@ pub fn build_index(ir: &Ir) -> WorkflowRunIndex<'_> {
     index
 }
 
-/// Resolve a single `workflow_run.workflows` name string to all matching local
-/// `WorkflowId`s. Returns an empty slice when the name is unresolvable (no
-/// local workflow has that display name or path).
+/// Resolve one trigger's `workflow_run.workflows` list against `index`.
 ///
-/// This is the canonical resolution helper; callers in `mermaid`, `wiring`, and
-/// `trace` should call this rather than re-implementing name matching.
-pub fn resolve_name<'idx>(
-    index: &'idx WorkflowRunIndex<'_>,
-    name: &str,
-) -> &'idx [&'idx WorkflowId] {
-    index.get(name).map(|v| v.as_slice()).unwrap_or_default()
+/// This is the canonical resolution helper; callers in `mermaid` and `wiring`
+/// should call this rather than re-implementing name matching.
+pub fn resolve_workflows<'ir, 'p>(
+    index: &WorkflowRunIndex<'ir>,
+    patterns: &'p [String],
+) -> WorkflowRunResolution<'ir, 'p> {
+    // A malformed pattern compiles to `None` and matches nothing, which
+    // surfaces it as an unmatched entry instead of a stderr warning per name.
+    let compiled: Vec<(bool, &'p str, Option<regex::Regex>)> = patterns
+        .iter()
+        .map(|p| match p.strip_prefix('!') {
+            Some(neg) => (true, p.as_str(), compile_filter_pattern(neg).ok()),
+            None => (false, p.as_str(), compile_filter_pattern(p).ok()),
+        })
+        .collect();
+
+    let mut out = WorkflowRunResolution::default();
+    for (name, ids) in index {
+        let mut hit = false;
+        for (negated, _, re) in &compiled {
+            if re.as_ref().is_some_and(|re| re.is_match(name)) {
+                hit = !negated;
+            }
+        }
+        if hit {
+            out.matched.extend(ids.iter().copied());
+        }
+    }
+    for (negated, raw, re) in &compiled {
+        if *negated {
+            continue;
+        }
+        let matches_any = re
+            .as_ref()
+            .is_some_and(|re| index.keys().any(|name| re.is_match(name)));
+        if !matches_any {
+            out.unmatched.push(raw);
+        }
+    }
+    out
 }
 
-/// Returns `true` when the given `workflow_run.workflows` name resolves to at
-/// least one local workflow in `index`.
-pub fn is_resolvable(index: &WorkflowRunIndex<'_>, name: &str) -> bool {
-    !resolve_name(index, name).is_empty()
-}
-
-/// Collect all `workflow_run.workflows` name strings declared across every
-/// `workflow_run` trigger in `ir`. Returns `(resolvable, dangling)` partitions.
-///
-/// `dangling` entries are `(declaring_workflow_id, unresolvable_name)` pairs
-/// suitable for wiring reporting.
-pub fn partition_workflow_run_names<'ir>(
+/// Collect every `workflow_run.workflows` entry across `ir` that matches no
+/// local workflow, as `(declaring_workflow_id, entry)` pairs for wiring.
+pub fn dangling_workflow_run_names<'ir>(
     ir: &'ir Ir,
     index: &WorkflowRunIndex<'ir>,
-) -> (Vec<WorkflowRunNameRef<'ir>>, Vec<WorkflowRunNameRef<'ir>>) {
-    let mut resolved: Vec<(&'ir WorkflowId, &'ir str)> = Vec::new();
-    let mut dangling: Vec<(&'ir WorkflowId, &'ir str)> = Vec::new();
-
+) -> Vec<WorkflowRunNameRef<'ir>> {
+    let mut dangling: Vec<WorkflowRunNameRef<'ir>> = Vec::new();
     for wf in &ir.workflows {
         for trigger in &wf.triggers {
             if trigger.event != EventKind::WorkflowRun {
                 continue;
             }
             if let Some(EventExtras::WorkflowRun { workflows }) = &trigger.extras {
-                for name in workflows {
-                    if is_resolvable(index, name) {
-                        resolved.push((&wf.id, name.as_str()));
-                    } else {
-                        dangling.push((&wf.id, name.as_str()));
-                    }
+                for name in resolve_workflows(index, workflows).unmatched {
+                    dangling.push((&wf.id, name));
                 }
             }
         }
     }
-
-    (resolved, dangling)
+    dangling
 }
 
 #[cfg(test)]
@@ -195,48 +228,114 @@ mod tests {
         );
     }
 
+    fn patterns(ps: &[&str]) -> Vec<String> {
+        ps.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn matched_ids<'a>(r: &WorkflowRunResolution<'a, '_>) -> Vec<&'a str> {
+        r.matched.iter().map(|id| id.0.as_str()).collect()
+    }
+
     #[test]
-    fn resolve_name_returns_matching_ids() {
+    fn resolve_workflows_literal_name() {
         let ir = make_ir(vec![wf_named(".github/workflows/build.yml", Some("Build"))]);
         let idx = build_index(&ir);
-        let matches = resolve_name(&idx, "Build");
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].0, ".github/workflows/build.yml");
+        let ps = patterns(&["Build"]);
+        let r = resolve_workflows(&idx, &ps);
+        assert_eq!(matched_ids(&r), vec![".github/workflows/build.yml"]);
+        assert!(r.unmatched.is_empty());
     }
 
     #[test]
-    fn resolve_name_returns_empty_for_unknown() {
+    fn resolve_workflows_reports_unknown_name() {
         let ir = make_ir(vec![wf_named(".github/workflows/build.yml", Some("Build"))]);
         let idx = build_index(&ir);
-        assert!(resolve_name(&idx, "Nonexistent").is_empty());
+        let ps = patterns(&["Nonexistent"]);
+        let r = resolve_workflows(&idx, &ps);
+        assert!(r.matched.is_empty());
+        assert_eq!(r.unmatched, vec!["Nonexistent"]);
     }
 
     #[test]
-    fn is_resolvable_true_for_known_name() {
-        let ir = make_ir(vec![wf_named(".github/workflows/ci.yml", Some("CI"))]);
+    fn resolve_workflows_glob_matches_several_names() {
+        let ir = make_ir(vec![
+            wf_named(".github/workflows/build-linux.yaml", Some("Build Linux")),
+            wf_named(".github/workflows/build-macos.yaml", Some("Build macOS")),
+            wf_named(".github/workflows/notify.yaml", Some("Notify")),
+        ]);
         let idx = build_index(&ir);
-        assert!(is_resolvable(&idx, "CI"));
+        let ps = patterns(&["Build*"]);
+        let r = resolve_workflows(&idx, &ps);
+        assert_eq!(
+            matched_ids(&r),
+            vec![
+                ".github/workflows/build-linux.yaml",
+                ".github/workflows/build-macos.yaml"
+            ]
+        );
+        assert!(r.unmatched.is_empty());
     }
 
     #[test]
-    fn is_resolvable_false_for_unknown() {
-        let ir = make_ir(vec![wf_named(".github/workflows/ci.yml", Some("CI"))]);
+    fn resolve_workflows_negation_subtracts_earlier_matches() {
+        let ir = make_ir(vec![
+            wf_named(".github/workflows/build-linux.yaml", Some("Build Linux")),
+            wf_named(".github/workflows/build-macos.yaml", Some("Build macOS")),
+        ]);
         let idx = build_index(&ir);
-        assert!(!is_resolvable(&idx, "Missing"));
+        let ps = patterns(&["Build*", "!Build macOS", "!Nothing*"]);
+        let r = resolve_workflows(&idx, &ps);
+        assert_eq!(matched_ids(&r), vec![".github/workflows/build-linux.yaml"]);
+        assert!(
+            r.unmatched.is_empty(),
+            "negated entries never count as unmatched"
+        );
     }
 
     #[test]
-    fn partition_separates_resolved_and_dangling() {
+    fn resolve_workflows_escaped_special_chars_match_literally() {
+        let ir = make_ir(vec![
+            wf_named(".github/workflows/cpp.yaml", Some("Build C++")),
+            wf_named(".github/workflows/c.yaml", Some("Build C")),
+        ]);
+        let idx = build_index(&ir);
+        let ps = patterns(&["Build C\\+\\+"]);
+        let r = resolve_workflows(&idx, &ps);
+        assert_eq!(matched_ids(&r), vec![".github/workflows/cpp.yaml"]);
+    }
+
+    #[test]
+    fn resolve_workflows_malformed_pattern_is_unmatched() {
+        let ir = make_ir(vec![wf_named(".github/workflows/a.yaml", Some("Build [x"))]);
+        let idx = build_index(&ir);
+        let ps = patterns(&["Build [x"]);
+        let r = resolve_workflows(&idx, &ps);
+        assert!(r.matched.is_empty());
+        assert_eq!(r.unmatched, vec!["Build [x"]);
+    }
+
+    #[test]
+    fn resolve_workflows_star_does_not_cross_slash_in_path_names() {
+        let ir = make_ir(vec![wf_named(".github/workflows/nightly.yml", None)]);
+        let idx = build_index(&ir);
+        let star = patterns(&["*nightly.yml"]);
+        assert!(resolve_workflows(&idx, &star).matched.is_empty());
+        let globstar = patterns(&["**/nightly.yml"]);
+        assert_eq!(
+            matched_ids(&resolve_workflows(&idx, &globstar)),
+            vec![".github/workflows/nightly.yml"]
+        );
+    }
+
+    #[test]
+    fn dangling_lists_only_unresolvable_entries() {
         let downstream_id = ".github/workflows/downstream.yml";
         let ir = make_ir(vec![
             wf_named(".github/workflows/trigger.yml", Some("Trigger")),
             wf_workflow_run(downstream_id, Some("Downstream"), vec!["Trigger", "Ghost"]),
         ]);
         let idx = build_index(&ir);
-        let (resolved, dangling) = partition_workflow_run_names(&ir, &idx);
-
-        assert_eq!(resolved.len(), 1, "only Trigger resolves");
-        assert_eq!(resolved[0].1, "Trigger");
+        let dangling = dangling_workflow_run_names(&ir, &idx);
 
         assert_eq!(dangling.len(), 1, "Ghost is dangling");
         assert_eq!(dangling[0].1, "Ghost");
@@ -244,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_name_via_path_fallback() {
+    fn resolve_workflows_via_path_fallback() {
         // When upstream has no name:, the path acts as the key.
         let upstream_path = ".github/workflows/nightly.yml";
         let ir = make_ir(vec![
@@ -252,8 +351,10 @@ mod tests {
             wf_workflow_run(".github/workflows/consumer.yml", None, vec![upstream_path]),
         ]);
         let idx = build_index(&ir);
-        let matches = resolve_name(&idx, upstream_path);
-        assert_eq!(matches.len(), 1, "path fallback must resolve");
-        assert_eq!(matches[0].0, upstream_path);
+        let ps = patterns(&[upstream_path]);
+        assert_eq!(
+            matched_ids(&resolve_workflows(&idx, &ps)),
+            vec![upstream_path]
+        );
     }
 }
