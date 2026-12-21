@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
-const SCHEMA_VERSION: u32 = 14;
+const SCHEMA_VERSION: u32 = 15;
 
 // Pruned at any depth, not just the repository root: these names denote
 // derived / VCS-internal artefacts whose semantics are depth-independent.
@@ -31,18 +31,40 @@ pub struct RebuildStats {
     pub reparsed_actions: usize,
 }
 
+/// Parse diagnostics of the sources in an IR, keyed by source path. Only a
+/// source with at least one diagnostic has an entry. Workflows and actions
+/// are kept apart because one file can be both: a workflow named
+/// `.github/workflows/action.yml` is also found as an action manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceDiagnostics {
+    #[serde(default)]
+    pub workflows: BTreeMap<PathBuf, Vec<ParseDiagnostic>>,
+    #[serde(default)]
+    pub actions: BTreeMap<PathBuf, Vec<ParseDiagnostic>>,
+}
+
+/// An earlier build that `rebuild_ir_from_inventory` reuses for the sources
+/// that did not change.
+#[derive(Debug, Clone, Copy)]
+pub struct CachedBuild<'a> {
+    pub ir: &'a Ir,
+    pub diagnostics: &'a SourceDiagnostics,
+}
+
 #[derive(Debug, Clone)]
 pub struct RebuildResult {
     pub ir: Ir,
     pub stats: RebuildStats,
-    /// Non-fatal diagnostics surfaced by `parse_workflow` / `parse_action` for
-    /// files that were reparsed (not reused from cache), plus one per file
-    /// skipped because it could not be parsed (an empty workflow, a broken
-    /// `action.yaml`). Cached workflows do not contribute fresh diagnostics —
-    /// their annotations live on the IR itself, so `wiring` can still
-    /// re-derive Dangling findings from the cached IR. Skipped files never
+    /// Non-fatal diagnostics of the whole inventory, in inventory order
+    /// (workflows, then actions): those `parse_workflow` / `parse_action`
+    /// surfaced for a reparsed source, those `CachedBuild::diagnostics` holds
+    /// for a reused one, and one per file skipped because it could not be
+    /// parsed (an empty workflow, a broken `action.yaml`). Skipped files never
     /// enter the cache, so they are reparsed and reported on every run.
     pub diagnostics: Vec<ParseDiagnostic>,
+    /// The diagnostics of the sources in `ir`, for the cache to store so a
+    /// later run that reuses a source reports them again.
+    pub source_diagnostics: SourceDiagnostics,
 }
 
 pub fn current_schema_version() -> u32 {
@@ -74,12 +96,12 @@ pub fn discover_sources(root: &Path, excludes: &GlobSet) -> Result<SourceInvento
 
 pub fn rebuild_ir_from_inventory(
     inventory: &SourceInventory,
-    cached: Option<&Ir>,
+    cached: Option<CachedBuild<'_>>,
     stale_sources: &BTreeSet<PathBuf>,
 ) -> Result<RebuildResult> {
     let cached_workflows = cached
-        .map(|ir| {
-            ir.workflows
+        .map(|c| {
+            c.ir.workflows
                 .iter()
                 .cloned()
                 .map(|wf| (wf.source.file.clone(), wf))
@@ -87,8 +109,8 @@ pub fn rebuild_ir_from_inventory(
         })
         .unwrap_or_default();
     let cached_actions = cached
-        .map(|ir| {
-            ir.actions
+        .map(|c| {
+            c.ir.actions
                 .iter()
                 .cloned()
                 .map(|c| (c.source.file.clone(), c))
@@ -97,13 +119,20 @@ pub fn rebuild_ir_from_inventory(
         .unwrap_or_default();
 
     let mut stats = RebuildStats::default();
-    let mut diagnostics: Vec<ParseDiagnostic> = Vec::new();
+    let reused_diagnostics = |pick: fn(&SourceDiagnostics) -> &DiagnosticMap, path: &PathBuf| {
+        cached
+            .and_then(|c| pick(c.diagnostics).get(path))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut log = DiagnosticLog::default();
     let mut workflows = Vec::new();
     for path in &inventory.workflow_files {
         if !stale_sources.contains(path) {
             if let Some(wf) = cached_workflows.get(path) {
                 stats.reused_workflows += 1;
                 workflows.push(wf.clone());
+                log.workflow(path, reused_diagnostics(|d| &d.workflows, path));
                 continue;
             }
         }
@@ -111,11 +140,11 @@ pub fn rebuild_ir_from_inventory(
         match parse_workflow(path, &inventory.root) {
             Ok((wf, diags)) => {
                 stats.reparsed_workflows += 1;
-                diagnostics.extend(diags);
+                log.workflow(path, diags);
                 workflows.push(wf);
             }
             Err(err) if err.is::<EmptyDocument>() => {
-                diagnostics.push(skipped_file_diagnostic(path, "workflow", &err));
+                log.skipped(skipped_file_diagnostic(path, "workflow", &err));
             }
             Err(err) => {
                 return Err(err.context(format!("parse workflow {}", path.display())));
@@ -129,6 +158,7 @@ pub fn rebuild_ir_from_inventory(
             if let Some(action) = cached_actions.get(path) {
                 stats.reused_actions += 1;
                 actions.push(action.clone());
+                log.action(path, reused_diagnostics(|d| &d.actions, path));
                 continue;
             }
         }
@@ -136,10 +166,10 @@ pub fn rebuild_ir_from_inventory(
         match parse_action(path, &inventory.root) {
             Ok((action, diags)) => {
                 stats.reparsed_actions += 1;
-                diagnostics.extend(diags);
+                log.action(path, diags);
                 actions.push(action);
             }
-            Err(err) => diagnostics.push(skipped_file_diagnostic(path, "action", &err)),
+            Err(err) => log.skipped(skipped_file_diagnostic(path, "action", &err)),
         }
     }
 
@@ -156,8 +186,48 @@ pub fn rebuild_ir_from_inventory(
             external_actions,
         },
         stats,
-        diagnostics,
+        diagnostics: log.all,
+        source_diagnostics: log.by_source,
     })
+}
+
+#[derive(Default)]
+struct DiagnosticLog {
+    all: Vec<ParseDiagnostic>,
+    by_source: SourceDiagnostics,
+}
+
+type DiagnosticMap = BTreeMap<PathBuf, Vec<ParseDiagnostic>>;
+
+impl DiagnosticLog {
+    /// Diagnostics of a workflow that enters the IR, and so the cache.
+    fn workflow(&mut self, path: &Path, diags: Vec<ParseDiagnostic>) {
+        Self::record(&mut self.all, &mut self.by_source.workflows, path, diags);
+    }
+
+    /// Diagnostics of an action that enters the IR, and so the cache.
+    fn action(&mut self, path: &Path, diags: Vec<ParseDiagnostic>) {
+        Self::record(&mut self.all, &mut self.by_source.actions, path, diags);
+    }
+
+    fn record(
+        all: &mut Vec<ParseDiagnostic>,
+        map: &mut DiagnosticMap,
+        path: &Path,
+        diags: Vec<ParseDiagnostic>,
+    ) {
+        if diags.is_empty() {
+            return;
+        }
+        all.extend(diags.iter().cloned());
+        map.insert(path.to_path_buf(), diags);
+    }
+
+    /// The diagnostic of a source left out of the IR, which the cache never
+    /// holds.
+    fn skipped(&mut self, diag: ParseDiagnostic) {
+        self.all.push(diag);
+    }
 }
 
 /// Diagnostic for a source file left out of the IR because it failed to

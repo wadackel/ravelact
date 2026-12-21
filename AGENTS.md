@@ -28,7 +28,7 @@ Integration tests under `tests/` (notably `tests/e2e_oss.rs`) use `insta` snapsh
 
 ## IR cache
 
-Build artifacts are cached at `${XDG_STATE_HOME}/ravelact/repo-<sha8>/cache.json` (or `$HOME/.local/state/ravelact/...` when `XDG_STATE_HOME` is unset). The cache lives **outside** the repository so this project — and any adopter — does not need any `.gitignore` entry. The cache is keyed by `SCHEMA_VERSION` in the IR; new fields added to IR types must use `#[serde(default)]` so older caches still load. When a cache mismatch causes confusing behavior during development, pass `--no-cache` or remove the per-repo subdirectory under `${XDG_STATE_HOME:-$HOME/.local/state}/ravelact/`.
+Build artifacts are cached at `${XDG_STATE_HOME}/ravelact/repo-<sha8>/cache.json` (or `$HOME/.local/state/ravelact/...` when `XDG_STATE_HOME` is unset). The cache lives **outside** the repository so this project — and any adopter — does not need any `.gitignore` entry. The cache is keyed by `SCHEMA_VERSION` in the IR; new fields added to IR types must use `#[serde(default)]` so older caches still load. The cache also stores each source's parse diagnostics and replays them on a hit, so a parser change that alters a diagnostic (a new warning, its wording, its line) bumps `SCHEMA_VERSION` too; otherwise cached runs keep printing the old diagnostic until the file changes. When a cache mismatch causes confusing behavior during development, pass `--no-cache` or remove the per-repo subdirectory under `${XDG_STATE_HOME:-$HOME/.local/state}/ravelact/`.
 
 ## Workflow files
 

@@ -32,9 +32,8 @@ pub struct LoadOutcome {
     pub ir: Ir,
     pub cache: CacheState,
     pub stats: ir::build::RebuildStats,
-    /// Diagnostics surfaced during this load. Cached-only loads carry an empty
-    /// `Vec` because the cache stores resolved IR (annotation Dangling state)
-    /// but not the per-parse warning stream.
+    /// Parse diagnostics of every source in the tree, the same whether a
+    /// source was reparsed or reused from the cache.
     pub diagnostics: Vec<ParseDiagnostic>,
 }
 
@@ -45,6 +44,8 @@ struct CacheDocument {
     git_sha: Option<String>,
     sources: Vec<SourceFingerprint>,
     ir: Ir,
+    #[serde(default)]
+    diagnostics: ir::build::SourceDiagnostics,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,9 +140,28 @@ pub fn load_or_build(
     let rebuilt = if let Some(doc) = load_document(&inventory.root, state_dir) {
         let current_git_sha = git_sha(&inventory.root);
         let status = cache_status(&inventory, &doc, current_git_sha.as_deref())?;
-        if status.stale_sources.is_empty() && !status.has_deleted_sources {
+        if status.stale_sources.is_empty()
+            && !status.has_deleted_sources
+            && holds_every_source(&doc.ir, &inventory)
+        {
             let reused_workflows = doc.ir.workflows.len();
             let reused_actions = doc.ir.actions.len();
+            // Every source is fresh and in the cached IR, so none was skipped
+            // as unparseable: replaying the cached diagnostics in inventory
+            // order matches a rebuild.
+            let workflow_diags = inventory
+                .workflow_files
+                .iter()
+                .filter_map(|path| doc.diagnostics.workflows.get(path));
+            let action_diags = inventory
+                .action_files
+                .iter()
+                .filter_map(|path| doc.diagnostics.actions.get(path));
+            let diagnostics = workflow_diags
+                .chain(action_diags)
+                .flatten()
+                .cloned()
+                .collect();
             return Ok(LoadOutcome {
                 ir: doc.ir,
                 cache: CacheState::Stored(path),
@@ -150,15 +170,19 @@ pub fn load_or_build(
                     reused_actions,
                     ..Default::default()
                 },
-                diagnostics: Vec::new(),
+                diagnostics,
             });
         }
-        ir::build::rebuild_ir_from_inventory(&inventory, Some(&doc.ir), &status.stale_sources)?
+        let cached = ir::build::CachedBuild {
+            ir: &doc.ir,
+            diagnostics: &doc.diagnostics,
+        };
+        ir::build::rebuild_ir_from_inventory(&inventory, Some(cached), &status.stale_sources)?
     } else {
         ir::build::rebuild_ir_from_inventory(&inventory, None, &BTreeSet::new())?
     };
 
-    let cache = match persist_ir(&rebuilt.ir, state_dir) {
+    let cache = match persist_ir(&rebuilt.ir, &rebuilt.source_diagnostics, state_dir) {
         Ok(written) => CacheState::Stored(written),
         Err(err) => CacheState::WriteFailed {
             reason: format!("{err:#}"),
@@ -172,9 +196,32 @@ pub fn load_or_build(
     })
 }
 
+/// Whether `ir` holds every source of `inventory` as its kind. Fingerprints
+/// are per path, so a fresh fingerprint does not show this: a workflow named
+/// `.github/workflows/action.yml` is also listed as an action, and the IR
+/// lacks that action when it failed to parse as one. A rebuild reparses it
+/// and reports why it was skipped.
+fn holds_every_source(ir: &Ir, inventory: &ir::build::SourceInventory) -> bool {
+    let workflows = ir
+        .workflows
+        .iter()
+        .map(|wf| &wf.source.file)
+        .collect::<BTreeSet<_>>();
+    let actions = ir
+        .actions
+        .iter()
+        .map(|action| &action.source.file)
+        .collect::<BTreeSet<_>>();
+    inventory
+        .workflow_files
+        .iter()
+        .all(|p| workflows.contains(p))
+        && inventory.action_files.iter().all(|p| actions.contains(p))
+}
+
 #[cfg(test)]
 fn save(ir: &Ir, state_dir: &Path) -> Result<PathBuf> {
-    persist_ir(ir, state_dir)
+    persist_ir(ir, &ir::build::SourceDiagnostics::default(), state_dir)
 }
 
 #[cfg(test)]
@@ -182,13 +229,18 @@ fn load(root: &Path, state_dir: &Path) -> Option<Ir> {
     load_document(root, state_dir).map(|doc| doc.ir)
 }
 
-fn persist_ir(ir: &Ir, state_dir: &Path) -> Result<PathBuf> {
+fn persist_ir(
+    ir: &Ir,
+    diagnostics: &ir::build::SourceDiagnostics,
+    state_dir: &Path,
+) -> Result<PathBuf> {
     let document = CacheDocument {
         schema_version: ir::build::current_schema_version(),
         root: ir.root.clone(),
         git_sha: git_sha(&ir.root),
         sources: collect_fingerprints(ir),
         ir: ir.clone(),
+        diagnostics: diagnostics.clone(),
     };
     write_document(&document, state_dir)
 }
@@ -544,6 +596,7 @@ mod tests {
             git_sha: git_sha.map(|s| s.to_string()),
             sources,
             ir: empty_ir(root),
+            diagnostics: Default::default(),
         }
     }
 
@@ -932,5 +985,128 @@ mod tests {
         let second = load_or_build(dir.path(), &GlobSet::empty(), Some(state.path())).unwrap();
         assert_eq!(second.stats.reused_workflows, 1);
         assert_eq!(second.cache, CacheState::Stored(expected));
+    }
+
+    // ----- diagnostics across cache hits ----------------------------------
+
+    const BAD_USES: &str = "on: push\njobs:\n  bad:\n    uses: not-a-valid-ref\n";
+    const BAD_COMMENT: &str = "on: push\njobs:\n  ok:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n# ravelact:bogus thing\n";
+    const BAD_ACTION_COMMENT: &str = "name: x\nruns:\n  using: composite\n  steps:\n    - run: echo\n      shell: bash\n# ravelact:bogus thing\n";
+
+    fn write_source(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// Give `path` an mtime no earlier run could have recorded, so the cache
+    /// sees it as changed without waiting for the clock to tick.
+    fn bump_mtime(path: &Path) {
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_modified(later))
+            .unwrap();
+    }
+
+    fn messages(outcome: &LoadOutcome, root: &Path) -> Vec<String> {
+        outcome
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let file = d.file.strip_prefix(root).unwrap_or(&d.file);
+                format!("{}:{}: {}", file.display(), d.line, d.message)
+            })
+            .collect()
+    }
+
+    fn diagnostic_tree() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        write_source(&root.join(".github/workflows/a.yaml"), BAD_USES);
+        write_source(&root.join(".github/workflows/b.yaml"), BAD_COMMENT);
+        write_source(
+            &root.join(".github/actions/x/action.yaml"),
+            BAD_ACTION_COMMENT,
+        );
+        (dir, root)
+    }
+
+    #[test]
+    fn cache_hit_reports_the_diagnostics_of_a_fresh_build() {
+        let (_dir, root) = diagnostic_tree();
+        let state = tempdir().unwrap();
+
+        let fresh = load_or_build(&root, &GlobSet::empty(), None).unwrap();
+        assert_eq!(fresh.diagnostics.len(), 3, "{:?}", fresh.diagnostics);
+        let first = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+        let hit = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+
+        assert_eq!(hit.stats.reparsed_workflows + hit.stats.reparsed_actions, 0);
+        assert_eq!(messages(&first, &root), messages(&fresh, &root));
+        assert_eq!(messages(&hit, &root), messages(&fresh, &root));
+    }
+
+    #[test]
+    fn partial_rebuild_keeps_the_diagnostics_of_reused_sources() {
+        let (_dir, root) = diagnostic_tree();
+        let state = tempdir().unwrap();
+        load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+
+        let b = root.join(".github/workflows/b.yaml");
+        write_source(&b, &format!("{BAD_COMMENT}# touched\n"));
+        bump_mtime(&b);
+        let partial = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+        assert_eq!(partial.stats.reparsed_workflows, 1);
+        assert_eq!(partial.stats.reused_workflows, 1);
+        assert_eq!(partial.stats.reused_actions, 1);
+        let fresh = load_or_build(&root, &GlobSet::empty(), None).unwrap();
+        assert_eq!(messages(&partial, &root), messages(&fresh, &root));
+
+        // The cache written by the partial rebuild still carries the reused
+        // sources' diagnostics.
+        let hit = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+        assert_eq!(hit.stats.reparsed_workflows, 0);
+        assert_eq!(messages(&hit, &root), messages(&fresh, &root));
+    }
+
+    #[test]
+    fn fixed_or_deleted_sources_stop_reporting_cached_diagnostics() {
+        let (_dir, root) = diagnostic_tree();
+        let state = tempdir().unwrap();
+        load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+
+        std::fs::remove_file(root.join(".github/workflows/a.yaml")).unwrap();
+        let b = root.join(".github/workflows/b.yaml");
+        write_source(
+            &b,
+            "on: push\njobs:\n  ok:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n",
+        );
+        bump_mtime(&b);
+        let rebuilt = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+        let hit = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+
+        let expected = vec![
+            ".github/actions/x/action.yaml:7: unrecognised ravelact comment: # ravelact:bogus thing"
+                .to_string(),
+        ];
+        assert_eq!(messages(&rebuilt, &root), expected);
+        assert_eq!(messages(&hit, &root), expected);
+    }
+
+    #[test]
+    fn workflow_named_action_yaml_keeps_both_diagnostics_on_a_hit() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        write_source(&root.join(".github/workflows/action.yaml"), BAD_USES);
+        let state = tempdir().unwrap();
+
+        let fresh = load_or_build(&root, &GlobSet::empty(), None).unwrap();
+        assert_eq!(fresh.diagnostics.len(), 2, "{:?}", fresh.diagnostics);
+        load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+        let hit = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+
+        assert_eq!(hit.stats.reused_workflows, 1);
+        assert_eq!(messages(&hit, &root), messages(&fresh, &root));
     }
 }
