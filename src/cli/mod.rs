@@ -274,8 +274,9 @@ pub enum Command {
         /// Minimum step count for a candidate sequence (default 3, at least 1).
         #[arg(long, default_value_t = 3, value_parser = parse_min_length)]
         min_length: usize,
-        /// Minimum occurrence count to qualify as a candidate (default 2).
-        #[arg(long, default_value_t = 2)]
+        /// Minimum occurrence count to qualify as a candidate (default 2, at
+        /// least 2: a sequence that occurs once is not a duplicate).
+        #[arg(long, default_value_t = 2, value_parser = parse_min_occurrences)]
         min_occurrences: usize,
         /// Output format. `text` (default) renders the candidate sketches as
         /// human-readable blocks; `json` emits a JSON array on stdout.
@@ -596,6 +597,16 @@ impl Cli {
 fn parse_min_length(raw: &str) -> Result<usize, String> {
     match raw.parse::<usize>() {
         Ok(0) => Err("must be at least 1".to_string()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `extract --min-occurrences`: fewer than 2 occurrences cannot represent
+/// duplication, so 0 and 1 are rejected instead of silently yielding nothing.
+fn parse_min_occurrences(raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(n) if n < 2 => Err("must be at least 2".to_string()),
         Ok(n) => Ok(n),
         Err(e) => Err(e.to_string()),
     }

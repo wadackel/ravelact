@@ -609,7 +609,7 @@ Suggest commands report refactor candidates, never mutate files, and exit `0`.
 
 #### `extract [--min-length N] [--min-occurrences N]`
 
-Detect duplicated step sequences across local workflows / composite actions and emit ranked composite-action extraction candidates with a sketch `action.yml` per candidate. Defaults: `--min-length=3` (at least 1), `--min-occurrences=2`. Non-mutating — never rewrites files; the sketch is starting material for a manual extraction.
+Detect duplicated step sequences across local workflows / composite actions and emit ranked composite-action extraction candidates with a sketch `action.yml` per candidate. Defaults: `--min-length=3` (at least 1), `--min-occurrences=2` (at least 2). Non-mutating — never rewrites files; the sketch is starting material for a manual extraction.
 
 ```sh
 ravelact extract

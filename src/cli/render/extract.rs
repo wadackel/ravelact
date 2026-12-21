@@ -45,8 +45,8 @@ pub(in crate::cli) fn run(
                 println!("|---:|---:|---:|---|");
                 for c in &candidates {
                     // `find_candidates` only emits a Candidate when occurrences
-                    // meet `min_occurrences` (>= 2 by CLI default), so [0] is
-                    // safe.
+                    // meet `min_occurrences` (>= 2, enforced by the CLI parser and
+                    // `find_candidates`), so [0] is safe.
                     let first = &c.occurrences[0];
                     println!(
                         "| {} | {} | {} | {} |",

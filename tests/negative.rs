@@ -657,7 +657,7 @@ fn source_with_mtime_before_1970_is_analysed() {
 }
 
 // ---------------------------------------------------------------------------
-// extract --min-length 0 and closed stdout
+// extract --min-length 0 / --min-occurrences below 2 and closed stdout
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -668,6 +668,18 @@ fn extract_rejects_zero_min_length() {
         .failure()
         .code(2)
         .stderr(predicate::str::contains("must be at least 1"));
+}
+
+#[test]
+fn extract_rejects_min_occurrences_below_two() {
+    let tmp = empty_repo();
+    for value in ["0", "1"] {
+        cmd(tmp.path(), &["extract", "--min-occurrences", value])
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(predicate::str::contains("must be at least 2"));
+    }
 }
 
 /// Two jobs of 300 identical steps make `extract` / `dump` output larger than
