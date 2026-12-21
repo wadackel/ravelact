@@ -256,10 +256,10 @@ The `.sarif` files are **regenerated, not hand-written**, and normalized for det
 
 ## IR cache
 
-Build artifacts are cached at `${XDG_STATE_HOME}/ravelact/repo-<sha8>/cache.json` (or `$HOME/.local/state/ravelact/...` when `XDG_STATE_HOME` is unset). The cache lives **outside** the repository so adopters do not need any `.gitignore` entry. The cache is keyed by `SCHEMA_VERSION` in the IR. See README "Cache location" for the full prerequisite (`XDG_STATE_HOME` or `HOME` required).
+Build artifacts are cached at `${XDG_STATE_HOME}/ravelact/repo-<sha8>/cache.json` (or `$HOME/.local/state/ravelact/...` when `XDG_STATE_HOME` is unset). The cache lives **outside** the repository so adopters do not need any `.gitignore` entry. The cache is keyed by `SCHEMA_VERSION` in the IR. See README "Cache location" for what happens when neither `XDG_STATE_HOME` nor `HOME` is set or the cache cannot be written (a `warn:` line, then an uncached run).
 
 - **Adding fields to IR types**: new fields MUST use `#[serde(default)]` so older cache files still load without forcing a full rebuild.
-- **Forcing a rebuild**: pass `--no-cache` to any IR-consuming command (or remove the per-repo subdirectory under `${XDG_STATE_HOME:-$HOME/.local/state}/ravelact/`).
+- **Forcing a rebuild**: pass `--no-cache` to any IR-consuming command; it neither reads nor writes the cache. To drop the stored cache itself, remove the per-repo subdirectory under `${XDG_STATE_HOME:-$HOME/.local/state}/ravelact/`.
 - **Confusing behavior during development**: a stale cache is the most likely cause. Try `--no-cache` first.
 
 ## Coverage

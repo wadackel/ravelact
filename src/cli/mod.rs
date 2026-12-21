@@ -70,7 +70,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub root: Option<PathBuf>,
 
-    /// Bypass the IR cache (under `${XDG_STATE_HOME}/ravelact/`) and force a full rebuild.
+    /// Bypass the IR cache (under `${XDG_STATE_HOME}/ravelact/`): rebuild without reading or writing it.
     #[arg(long, global = true, default_value_t = false)]
     pub no_cache: bool,
 
@@ -781,13 +781,28 @@ fn list_action_paths(current: &OsStr) -> Vec<CompletionCandidate> {
 /// emitting any parse diagnostics. The single entry point that pairs
 /// `cache::default_state_dir` with `cache::load_or_build` so both
 /// `build_or_load` and `cmd_build` go through the same site.
+///
+/// The cache only saves work, so a state directory that cannot be located
+/// or written is a warning and the command still runs on a fresh build.
 fn load_outcome_with_diagnostics(
     root: &std::path::Path,
     cache_mode: cache::CacheMode,
     excludes: &GlobSet,
 ) -> Result<cache::LoadOutcome> {
-    let state_dir = cache::default_state_dir()?;
-    let outcome = cache::load_or_build(root, cache_mode, excludes, &state_dir)?;
+    let state_dir = match cache_mode {
+        cache::CacheMode::NoCache => None,
+        cache::CacheMode::Default => match cache::default_state_dir() {
+            Ok(dir) => Some(dir),
+            Err(err) => {
+                eprintln!("warn: IR cache disabled: {err:#}");
+                None
+            }
+        },
+    };
+    let outcome = cache::load_or_build(root, excludes, state_dir.as_deref())?;
+    if let cache::CacheState::WriteFailed { reason } = &outcome.cache {
+        eprintln!("warn: IR cache not saved: {reason}");
+    }
     emit_diagnostics(&outcome.diagnostics);
     Ok(outcome)
 }
@@ -829,7 +844,11 @@ fn cmd_build(
 ) -> Result<()> {
     let outcome = load_outcome_with_diagnostics(root, cache_mode, excludes)?;
     let ir = outcome.ir;
-    let path = outcome.cache_path;
+    let cache_cell = match &outcome.cache {
+        cache::CacheState::Stored(path) => ui::normalize_path(path),
+        cache::CacheState::WriteFailed { .. } => "not saved".to_string(),
+        cache::CacheState::Disabled => "disabled".to_string(),
+    };
     let diag_count = outcome.diagnostics.len();
     let header = if diag_count == 0 {
         ui.status_header("build", Status::Clean, "workflow estate index built", &[])
@@ -852,7 +871,7 @@ fn cmd_build(
             ir.external_actions.len().to_string(),
         ],
         vec!["diagnostics".into(), diag_count.to_string()],
-        vec!["cache".into(), ui::normalize_path(&path)],
+        vec!["cache".into(), cache_cell],
     ];
     print!("{}", ui.table(&["metric", "value"], &rows));
     Ok(())

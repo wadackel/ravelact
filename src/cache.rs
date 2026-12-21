@@ -14,10 +14,23 @@ pub enum CacheMode {
     NoCache,
 }
 
+/// What happened to the on-disk cache during one `load_or_build` call. The
+/// cache only speeds up later runs, so none of these states fails the load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheState {
+    /// No state directory was given: the cache was neither read nor written.
+    Disabled,
+    /// The returned IR matches the cache file at this path.
+    Stored(PathBuf),
+    /// The IR was built but could not be saved; the next run rebuilds it.
+    /// `reason` names the path that failed.
+    WriteFailed { reason: String },
+}
+
 #[derive(Debug, Clone)]
 pub struct LoadOutcome {
     pub ir: Ir,
-    pub cache_path: PathBuf,
+    pub cache: CacheState,
     pub stats: ir::build::RebuildStats,
     /// Diagnostics surfaced during this load. Cached-only loads carry an empty
     /// `Vec` because the cache stores resolved IR (annotation Dangling state)
@@ -103,66 +116,60 @@ pub fn cache_path(root: &Path, state_dir: &Path) -> PathBuf {
         .join("cache.json")
 }
 
+/// Build the IR for `root`, reusing and refreshing the cache under
+/// `state_dir`. `None` disables the cache: nothing is read from or written
+/// to any state directory.
 pub fn load_or_build(
     root: &Path,
-    mode: CacheMode,
     excludes: &GlobSet,
-    state_dir: &Path,
+    state_dir: Option<&Path>,
 ) -> Result<LoadOutcome> {
     let inventory = ir::build::discover_sources(root, excludes)?;
-    let path = cache_path(&inventory.root, state_dir);
-
-    let outcome = if matches!(mode, CacheMode::NoCache) {
+    let Some(state_dir) = state_dir else {
         let rebuilt = ir::build::rebuild_ir_from_inventory(&inventory, None, &BTreeSet::new())?;
-        persist_ir(&rebuilt.ir, state_dir)?;
-        LoadOutcome {
+        return Ok(LoadOutcome {
             ir: rebuilt.ir,
-            cache_path: path,
+            cache: CacheState::Disabled,
             stats: rebuilt.stats,
             diagnostics: rebuilt.diagnostics,
-        }
-    } else if let Some(doc) = load_document(&inventory.root, state_dir)? {
+        });
+    };
+    let path = cache_path(&inventory.root, state_dir);
+
+    let rebuilt = if let Some(doc) = load_document(&inventory.root, state_dir) {
         let current_git_sha = git_sha(&inventory.root);
         let status = cache_status(&inventory, &doc, current_git_sha.as_deref())?;
         if status.stale_sources.is_empty() && !status.has_deleted_sources {
             let reused_workflows = doc.ir.workflows.len();
             let reused_actions = doc.ir.actions.len();
-            LoadOutcome {
+            return Ok(LoadOutcome {
                 ir: doc.ir,
-                cache_path: path,
+                cache: CacheState::Stored(path),
                 stats: ir::build::RebuildStats {
                     reused_workflows,
                     reused_actions,
                     ..Default::default()
                 },
                 diagnostics: Vec::new(),
-            }
-        } else {
-            let rebuilt = ir::build::rebuild_ir_from_inventory(
-                &inventory,
-                Some(&doc.ir),
-                &status.stale_sources,
-            )?;
-            persist_ir(&rebuilt.ir, state_dir)?;
-            LoadOutcome {
-                ir: rebuilt.ir,
-                cache_path: path,
-                stats: rebuilt.stats,
-                diagnostics: rebuilt.diagnostics,
-            }
+            });
         }
+        ir::build::rebuild_ir_from_inventory(&inventory, Some(&doc.ir), &status.stale_sources)?
     } else {
-        let rebuilt = ir::build::rebuild_ir_from_inventory(&inventory, None, &BTreeSet::new())?;
-        persist_ir(&rebuilt.ir, state_dir)?;
-        LoadOutcome {
-            ir: rebuilt.ir,
-            cache_path: path,
-            stats: rebuilt.stats,
-            diagnostics: rebuilt.diagnostics,
-        }
+        ir::build::rebuild_ir_from_inventory(&inventory, None, &BTreeSet::new())?
     };
 
-    Ok(outcome)
+    let cache = match persist_ir(&rebuilt.ir, state_dir) {
+        Ok(written) => CacheState::Stored(written),
+        Err(err) => CacheState::WriteFailed {
+            reason: format!("{err:#}"),
+        },
+    };
+    Ok(LoadOutcome {
+        ir: rebuilt.ir,
+        cache,
+        stats: rebuilt.stats,
+        diagnostics: rebuilt.diagnostics,
+    })
 }
 
 #[cfg(test)]
@@ -171,8 +178,8 @@ fn save(ir: &Ir, state_dir: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
-fn load(root: &Path, state_dir: &Path) -> Result<Option<Ir>> {
-    Ok(load_document(root, state_dir)?.map(|doc| doc.ir))
+fn load(root: &Path, state_dir: &Path) -> Option<Ir> {
+    load_document(root, state_dir).map(|doc| doc.ir)
 }
 
 fn persist_ir(ir: &Ir, state_dir: &Path) -> Result<PathBuf> {
@@ -180,7 +187,7 @@ fn persist_ir(ir: &Ir, state_dir: &Path) -> Result<PathBuf> {
         schema_version: ir::build::current_schema_version(),
         root: ir.root.clone(),
         git_sha: git_sha(&ir.root),
-        sources: collect_fingerprints(ir)?,
+        sources: collect_fingerprints(ir),
         ir: ir.clone(),
     };
     write_document(&document, state_dir)
@@ -197,21 +204,17 @@ fn write_document(document: &CacheDocument, state_dir: &Path) -> Result<PathBuf>
     Ok(path)
 }
 
-fn load_document(root: &Path, state_dir: &Path) -> Result<Option<CacheDocument>> {
-    let path = cache_path(root, state_dir);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let Ok(document) = serde_json::from_str::<CacheDocument>(&raw) else {
-        return Ok(None);
-    };
+/// A cache file that is missing, unreadable, corrupt, or from another schema
+/// is a miss: the caller rebuilds and tries to overwrite it.
+fn load_document(root: &Path, state_dir: &Path) -> Option<CacheDocument> {
+    let raw = std::fs::read_to_string(cache_path(root, state_dir)).ok()?;
+    let document = serde_json::from_str::<CacheDocument>(&raw).ok()?;
     if document.schema_version != ir::build::current_schema_version()
         || document.ir.schema_version != ir::build::current_schema_version()
     {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(document))
+    Some(document)
 }
 
 fn cache_status(
@@ -234,7 +237,7 @@ fn cache_status(
         });
     }
 
-    let current = fingerprint_map(inventory)?;
+    let current = fingerprint_map(inventory);
     let cached = document
         .sources
         .iter()
@@ -246,8 +249,10 @@ fn cache_status(
     for (path, current_fp) in &current {
         match cached.get(path) {
             Some(cached_fp)
-                if cached_fp.mtime_secs == current_fp.mtime_secs
-                    && cached_fp.mtime_nanos == current_fp.mtime_nanos => {}
+                if current_fp.as_ref().is_some_and(|current_fp| {
+                    cached_fp.mtime_secs == current_fp.mtime_secs
+                        && cached_fp.mtime_nanos == current_fp.mtime_nanos
+                }) => {}
             _ => {
                 stale_sources.insert(path.clone());
             }
@@ -280,7 +285,9 @@ fn cache_status(
     })
 }
 
-fn collect_fingerprints(ir: &Ir) -> Result<Vec<SourceFingerprint>> {
+/// Sources whose mtime cannot be fingerprinted are left out, so the next
+/// load finds no cached entry for them and reparses them.
+fn collect_fingerprints(ir: &Ir) -> Vec<SourceFingerprint> {
     let mut sources = ir
         .workflows
         .iter()
@@ -289,36 +296,30 @@ fn collect_fingerprints(ir: &Ir) -> Result<Vec<SourceFingerprint>> {
         .collect::<Vec<_>>();
     sources.sort();
     sources.dedup();
-    let mut out = Vec::with_capacity(sources.len());
-    for path in sources {
-        out.push(fingerprint_for_path(&path)?);
-    }
-    Ok(out)
+    sources
+        .iter()
+        .filter_map(|path| fingerprint_for_path(path))
+        .collect()
 }
 
 fn fingerprint_map(
     inventory: &ir::build::SourceInventory,
-) -> Result<BTreeMap<PathBuf, SourceFingerprint>> {
-    let mut out = BTreeMap::new();
-    for path in inventory
+) -> BTreeMap<PathBuf, Option<SourceFingerprint>> {
+    inventory
         .workflow_files
         .iter()
         .chain(&inventory.action_files)
-    {
-        out.insert(path.clone(), fingerprint_for_path(path)?);
-    }
-    Ok(out)
+        .map(|path| (path.clone(), fingerprint_for_path(path)))
+        .collect()
 }
 
-fn fingerprint_for_path(path: &Path) -> Result<SourceFingerprint> {
-    let modified = std::fs::metadata(path)
-        .with_context(|| format!("metadata {}", path.display()))?
-        .modified()
-        .with_context(|| format!("modified {}", path.display()))?;
-    let duration = modified
-        .duration_since(UNIX_EPOCH)
-        .with_context(|| format!("mtime before unix epoch {}", path.display()))?;
-    Ok(SourceFingerprint {
+/// `None` when the mtime cannot be read or stored (for example one before
+/// 1970). The fingerprint only decides cache freshness, so such a file is
+/// treated as stale instead of failing the run.
+fn fingerprint_for_path(path: &Path) -> Option<SourceFingerprint> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some(SourceFingerprint {
         path: path.to_path_buf(),
         mtime_secs: duration.as_secs(),
         mtime_nanos: duration.subsec_nanos(),
@@ -351,11 +352,17 @@ fn git_changed_sources(
     new_sha: &str,
     current_paths: &BTreeSet<PathBuf>,
 ) -> Result<BTreeSet<PathBuf>> {
+    // `--relative` prints paths relative to `root` (and drops files outside
+    // it); without it they are relative to the git top level, which differs
+    // when `root` is a subdirectory. `-z` keeps non-ASCII names unquoted,
+    // so names are raw bytes and are not decoded as UTF-8.
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
         .arg("diff")
         .arg("--name-only")
+        .arg("--relative")
+        .arg("-z")
         .arg(old_sha)
         .arg(new_sha)
         .output()
@@ -363,15 +370,25 @@ fn git_changed_sources(
     if !output.status.success() {
         return Ok(BTreeSet::new());
     }
-    let stdout = String::from_utf8(output.stdout).context("git diff output is not utf8")?;
-    let mut changed = BTreeSet::new();
-    for line in stdout.lines().filter(|line| !line.is_empty()) {
-        let path = root.join(line);
-        if current_paths.contains(&path) {
-            changed.insert(path);
-        }
-    }
+    let changed = output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| root.join(path_from_git_bytes(name)))
+        .filter(|path| current_paths.contains(path))
+        .collect();
     Ok(changed)
+}
+
+#[cfg(unix)]
+fn path_from_git_bytes(name: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(OsStr::from_bytes(name))
+}
+
+#[cfg(not(unix))]
+fn path_from_git_bytes(name: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(name).into_owned())
 }
 
 #[cfg(test)]
@@ -406,9 +423,7 @@ mod tests {
             written.ends_with("cache.json"),
             "cache file must be cache.json; got {written:?}"
         );
-        let loaded = load(root, state.path())
-            .unwrap()
-            .expect("cache should exist");
+        let loaded = load(root, state.path()).expect("cache should exist");
         assert_eq!(loaded.schema_version, ir::build::current_schema_version());
         assert_eq!(loaded.workflows.len(), 0);
     }
@@ -417,7 +432,7 @@ mod tests {
     fn load_returns_none_when_missing() {
         let dir = tempdir().unwrap();
         let state = tempdir().unwrap();
-        let loaded = load(dir.path(), state.path()).unwrap();
+        let loaded = load(dir.path(), state.path());
         assert!(loaded.is_none());
     }
 
@@ -443,7 +458,7 @@ mod tests {
         });
         std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
 
-        let loaded = load(root, state.path()).unwrap();
+        let loaded = load(root, state.path());
         assert!(loaded.is_none());
     }
 
@@ -476,7 +491,7 @@ mod tests {
         });
         std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
 
-        let loaded = load(root, state.path()).unwrap();
+        let loaded = load(root, state.path());
         assert!(loaded.is_none(), "schema 2 cache must invalidate");
     }
 
@@ -491,7 +506,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{ this is not valid json").unwrap();
 
-        let loaded = load(root, state.path()).unwrap();
+        let loaded = load(root, state.path());
         assert!(
             loaded.is_none(),
             "corrupted cache JSON must invalidate cleanly without panicking",
@@ -774,5 +789,148 @@ mod tests {
             status.stale_sources.contains(&wf),
             "sha diff between old and new must mark the changed workflow as stale",
         );
+    }
+
+    #[test]
+    fn git_changed_sources_maps_paths_when_root_is_a_subdirectory() {
+        let dir = tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        run_git_in(&top, &["init", "-q", "-b", "main"]);
+        run_git_in(&top, &["config", "user.email", "t@example.com"]);
+        run_git_in(&top, &["config", "user.name", "t"]);
+        run_git_in(&top, &["config", "commit.gpgsign", "false"]);
+        let root = top.join("sub");
+        let wf = root.join(".github/workflows/ci.yml");
+        let outside = top.join(".github/workflows/top.yml");
+        touch(&wf);
+        touch(&outside);
+        run_git_in(&top, &["add", "."]);
+        run_git_in(&top, &["commit", "-q", "-m", "first"]);
+        let old_sha = git_sha(&root).expect("first sha");
+        std::fs::write(&wf, "name: ci\non: pull_request\njobs: {}\n").unwrap();
+        std::fs::write(&outside, "name: top\non: pull_request\njobs: {}\n").unwrap();
+        run_git_in(&top, &["commit", "-q", "-am", "second"]);
+        let new_sha = git_sha(&root).expect("second sha");
+
+        let current_paths = std::iter::once(wf.clone()).collect::<BTreeSet<_>>();
+        let changed = git_changed_sources(&root, &old_sha, &new_sha, &current_paths).unwrap();
+        assert_eq!(changed, current_paths);
+    }
+
+    fn seed_repo(top: &Path) {
+        run_git_in(top, &["init", "-q", "-b", "main"]);
+        run_git_in(top, &["config", "user.email", "t@example.com"]);
+        run_git_in(top, &["config", "user.name", "t"]);
+        run_git_in(top, &["config", "commit.gpgsign", "false"]);
+    }
+
+    /// Commit `files`, rewrite them, commit again, and return both shas.
+    fn commit_twice(top: &Path, files: &[&Path]) -> (String, String) {
+        for f in files {
+            touch(f);
+        }
+        run_git_in(top, &["add", "."]);
+        run_git_in(top, &["commit", "-q", "-m", "first"]);
+        let old_sha = git_sha(top).expect("first sha");
+        for f in files {
+            std::fs::write(f, "name: x\non: pull_request\njobs: {}\n").unwrap();
+        }
+        run_git_in(top, &["commit", "-q", "-am", "second"]);
+        (old_sha, git_sha(top).expect("second sha"))
+    }
+
+    #[test]
+    fn git_changed_sources_matches_non_ascii_file_names() {
+        let dir = tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        seed_repo(&top);
+        let wf = top.join(".github/workflows/日本語.yml");
+        let (old_sha, new_sha) = commit_twice(&top, &[&wf]);
+
+        let current_paths = std::iter::once(wf.clone()).collect::<BTreeSet<_>>();
+        let changed = git_changed_sources(&top, &old_sha, &new_sha, &current_paths).unwrap();
+        assert_eq!(changed, current_paths);
+    }
+
+    // macOS file systems reject names that are not UTF-8, so only Linux can
+    // create the file this test needs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn git_changed_sources_tolerates_non_utf8_file_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        seed_repo(&top);
+        let wf = top.join(".github/workflows/ci.yml");
+        let latin1 = top.join(OsStr::from_bytes(b"caf\xe9.txt"));
+        let (old_sha, new_sha) = commit_twice(&top, &[&wf, &latin1]);
+
+        let current_paths = std::iter::once(wf.clone()).collect::<BTreeSet<_>>();
+        let changed = git_changed_sources(&top, &old_sha, &new_sha, &current_paths).unwrap();
+        assert_eq!(changed, current_paths);
+    }
+
+    fn set_mtime_before_epoch(path: &Path) {
+        let before_epoch = UNIX_EPOCH - std::time::Duration::from_secs(10 * 365 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_modified(before_epoch))
+            .unwrap();
+    }
+
+    #[test]
+    fn source_with_mtime_before_epoch_is_always_stale() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let wf = root.join(".github/workflows/ci.yml");
+        touch(&wf);
+        let cached = fingerprint_for_path(&wf).unwrap();
+        set_mtime_before_epoch(&wf);
+        assert!(fingerprint_for_path(&wf).is_none());
+
+        let doc = make_doc(root, vec![cached], None);
+        let status = cache_status(&make_inventory(root, &[&wf]), &doc, None).unwrap();
+        assert!(status.stale_sources.contains(&wf));
+    }
+
+    #[test]
+    fn load_or_build_without_state_dir_neither_reads_nor_writes() {
+        let dir = tempdir().unwrap();
+        touch(&dir.path().join(".github/workflows/ci.yml"));
+        let outcome = load_or_build(dir.path(), &GlobSet::empty(), None).unwrap();
+        assert_eq!(outcome.cache, CacheState::Disabled);
+        assert_eq!(outcome.ir.workflows.len(), 1);
+    }
+
+    #[test]
+    fn load_or_build_returns_ir_when_cache_write_fails() {
+        let dir = tempdir().unwrap();
+        touch(&dir.path().join(".github/workflows/ci.yml"));
+        let state = tempdir().unwrap();
+        let file = state.path().join("not-a-dir");
+        std::fs::write(&file, "").unwrap();
+
+        let outcome = load_or_build(dir.path(), &GlobSet::empty(), Some(&file)).unwrap();
+        assert!(
+            matches!(&outcome.cache, CacheState::WriteFailed { reason } if reason.contains("not-a-dir")),
+            "expected a write failure naming the path, got {:?}",
+            outcome.cache,
+        );
+        assert_eq!(outcome.ir.workflows.len(), 1);
+    }
+
+    #[test]
+    fn load_or_build_reports_stored_path_on_write_and_reuse() {
+        let dir = tempdir().unwrap();
+        touch(&dir.path().join(".github/workflows/ci.yml"));
+        let state = tempdir().unwrap();
+        let expected = cache_path(&dir.path().canonicalize().unwrap(), state.path());
+
+        let first = load_or_build(dir.path(), &GlobSet::empty(), Some(state.path())).unwrap();
+        assert_eq!(first.cache, CacheState::Stored(expected.clone()));
+        let second = load_or_build(dir.path(), &GlobSet::empty(), Some(state.path())).unwrap();
+        assert_eq!(second.stats.reused_workflows, 1);
+        assert_eq!(second.cache, CacheState::Stored(expected));
     }
 }

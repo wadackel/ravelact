@@ -71,8 +71,8 @@ ravelact build --root .
 
 - `--root <path>` — root directory to scan (default: current directory).
 - `--no-cache` — skip the IR cache (under
-  `${XDG_STATE_HOME:-$HOME/.local/state}/ravelact/`) for this invocation;
-  force a full rebuild. Use after manual edits to workflow files when the
+  `${XDG_STATE_HOME:-$HOME/.local/state}/ravelact/`) for this invocation:
+  rebuild without reading or writing it. Use after manual edits to workflow files when the
   cache may be stale.
 - `--exclude <glob>` — exclude local-action manifests matching the glob
   (repeatable). Workflow files under `.github/workflows/` are not affected.
