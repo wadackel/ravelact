@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.10](https://github.com/wadackel/ravelact/compare/v0.0.9...v0.0.10) - 2026-12-21
+
+### Added
+
+- *(skill)* switch to `list` / `get <name>...` subcommands ([#151](https://github.com/wadackel/ravelact/pull/151))
+- *(skill)* ship agent guidance in the binary via `ravelact skill` ([#76](https://github.com/wadackel/ravelact/pull/76))
+- *(browse)* cross-cutting findings float + node dot UI ([#65](https://github.com/wadackel/ravelact/pull/65))
+- *(findings)* integrate zizmor SARIF finding overlay (CLI + browse) ([#60](https://github.com/wadackel/ravelact/pull/60))
+
+### Fixed
+
+- *(query)* say a wiring annotation target was skipped, not missing ([#154](https://github.com/wadackel/ravelact/pull/154))
+- *(cli)* escape the event name in the trace markdown summary line ([#153](https://github.com/wadackel/ravelact/pull/153))
+- *(cache)* replay parse diagnostics on a cache hit ([#152](https://github.com/wadackel/ravelact/pull/152))
+- *(cli)* reject extract --min-occurrences below 2 ([#149](https://github.com/wadackel/ravelact/pull/149))
+- *(secrets)* report every dropping job and follow secrets['X'] renames ([#142](https://github.com/wadackel/ravelact/pull/142))
+- *(query)* count forwarded workflow outputs and scope composite step reads to a job ([#141](https://github.com/wadackel/ravelact/pull/141))
+- *(query)* read every expression and access form in orphans ([#138](https://github.com/wadackel/ravelact/pull/138))
+- *(findings)* attach a finding after the jobs block at workflow level ([#140](https://github.com/wadackel/ravelact/pull/140))
+- *(browse)* drop the stray external-action twin of a reusable-workflow call and stop searching checkout paths ([#137](https://github.com/wadackel/ravelact/pull/137))
+- *(render)* escape markdown cells and render findings as a list ([#139](https://github.com/wadackel/ravelact/pull/139))
+- *(parser)* parse docker image digests and accept new issues activity types ([#133](https://github.com/wadackel/ravelact/pull/133))
+- *(cli)* reject extract --min-length 0 and exit quietly on a closed stdout ([#135](https://github.com/wadackel/ravelact/pull/135))
+- *(query)* map a repository-root action manifest in impact ([#134](https://github.com/wadackel/ravelact/pull/134))
+- *(trace)* keep table rows on one line and note each local action's kind ([#132](https://github.com/wadackel/ravelact/pull/132))
+- *(cache)* keep commands running when the IR cache cannot be used ([#126](https://github.com/wadackel/ravelact/pull/126))
+- *(findings)* accept the SARIF forms the overlay dropped ([#131](https://github.com/wadackel/ravelact/pull/131))
+- *(permissions)* handle unknown scopes, undeclared entry caps and unreadable values ([#128](https://github.com/wadackel/ravelact/pull/128))
+- *(wiring)* resolve workflow_run globs, gh flags, missing annotation targets and run-block lines ([#130](https://github.com/wadackel/ravelact/pull/130))
+- *(parser)* report unparseable files as diagnostics instead of aborting ([#125](https://github.com/wadackel/ravelact/pull/125))
+- *(parser)* accept same-repository `$/` uses ([#82](https://github.com/wadackel/ravelact/pull/82))
+- *(secrets)* follow secrets renamed across reusable-workflow hops ([#81](https://github.com/wadackel/ravelact/pull/81))
+- *(trace)* follow GitHub's push ref-kind and filter pattern rules ([#80](https://github.com/wadackel/ravelact/pull/80))
+- *(ir)* stop pruning `dist` and `build` directories during action discovery ([#78](https://github.com/wadackel/ravelact/pull/78))
+
+### Other
+
+- *(skill)* match callers, dump and browse guidance to current output ([#136](https://github.com/wadackel/ravelact/pull/136))
+- *(findings)* document SARIF finding overlay across docs surfaces ([#64](https://github.com/wadackel/ravelact/pull/64))
+- *(findings)* add actionlint SARIF fixture and multi-source overlay coverage ([#63](https://github.com/wadackel/ravelact/pull/63))
+
 ## [0.0.9](https://github.com/wadackel/ravelact/compare/v0.0.8...v0.0.9) - 2026-05-31
 
 ### Added
