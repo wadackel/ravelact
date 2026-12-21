@@ -582,7 +582,7 @@ secrets  no findings
 Verify that declared dependency edges resolve and that observable dispatches are declared. Reports four kinds of finding:
 
 1. Unannotated `gh workflow run <X>` invocations inside `run:` blocks — observable dispatches that the IR cannot connect to a target without a `# ravelact:dispatches` annotation. Flags such as `-f`, `--ref`, and `--repo` may come before or after `<X>`.
-2. Dangling `# ravelact:` annotations — see [Annotations](#annotations) — whose target path is malformed or names a workflow file that does not exist.
+2. Dangling `# ravelact:` annotations — see [Annotations](#annotations) — whose target path is malformed or names a workflow file that does not exist or was skipped (an empty file, for example).
 3. Unresolvable `on.workflow_run.workflows` entries — the entry matches no local workflow name. Entries are glob patterns (`Build*`), as on GitHub, and `\` escapes a special character for a literal match.
 4. Dangling local `uses: ./<path>` references — step-level local actions or job-level local reusable workflows whose target is not present in the IR. Catches typos and stale paths.
 

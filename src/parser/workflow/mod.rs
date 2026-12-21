@@ -17,13 +17,13 @@ mod tests;
 
 // Re-export the items consumed outside `parser::workflow` (currently
 // `parser::action` and `ir::build`) so external callers keep a stable path.
-pub(crate) use helpers::{as_str, get_field, path_to_forward};
+pub(crate) use helpers::{as_str, get_field, path_to_forward, rel_id};
 pub(crate) use jobs_steps::parse_steps;
 pub(crate) use triggers::{parse_input_decls, parse_output_decls};
 
 use helpers::{
     collect_expressions, parse_concurrency, parse_defaults, parse_permissions, parse_string_map,
-    rel_id, string_field,
+    string_field,
 };
 use jobs_steps::{jobs_end_line, parse_jobs};
 use triggers::parse_on;

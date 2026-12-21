@@ -35,6 +35,9 @@ pub struct LoadOutcome {
     /// Parse diagnostics of every source in the tree, the same whether a
     /// source was reparsed or reused from the cache.
     pub diagnostics: Vec<ParseDiagnostic>,
+    /// Workflow files in the tree that were left out of `ir`. Never cached:
+    /// a tree with one always takes the rebuild path, which finds it again.
+    pub skipped_workflows: Vec<ir::build::SkippedWorkflow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +136,7 @@ pub fn load_or_build(
             cache: CacheState::Disabled,
             stats: rebuilt.stats,
             diagnostics: rebuilt.diagnostics,
+            skipped_workflows: rebuilt.skipped_workflows,
         });
     };
     let path = cache_path(&inventory.root, state_dir);
@@ -171,6 +175,7 @@ pub fn load_or_build(
                     ..Default::default()
                 },
                 diagnostics,
+                skipped_workflows: Vec::new(),
             });
         }
         let cached = ir::build::CachedBuild {
@@ -193,6 +198,7 @@ pub fn load_or_build(
         cache,
         stats: rebuilt.stats,
         diagnostics: rebuilt.diagnostics,
+        skipped_workflows: rebuilt.skipped_workflows,
     })
 }
 
@@ -1108,5 +1114,40 @@ mod tests {
 
         assert_eq!(hit.stats.reused_workflows, 1);
         assert_eq!(messages(&hit, &root), messages(&fresh, &root));
+    }
+
+    #[test]
+    fn skipped_workflow_is_reported_on_a_cache_hit_run() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        write_source(
+            &root.join(".github/workflows/empty.yaml"),
+            "# only a comment\n",
+        );
+        write_source(
+            &root.join(".github/workflows/ok.yaml"),
+            "on: push\njobs: {}\n",
+        );
+        let state = tempdir().unwrap();
+
+        let first = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+        let second = load_or_build(&root, &GlobSet::empty(), Some(state.path())).unwrap();
+
+        assert_eq!(
+            second.stats.reused_workflows, 1,
+            "ok.yaml came from the cache"
+        );
+        let ids = |o: &LoadOutcome| {
+            o.skipped_workflows
+                .iter()
+                .map(|s| (s.id.0.clone(), s.reason.clone()))
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![(
+            ".github/workflows/empty.yaml".to_string(),
+            "empty YAML document".to_string(),
+        )];
+        assert_eq!(ids(&first), expected);
+        assert_eq!(ids(&second), expected);
     }
 }

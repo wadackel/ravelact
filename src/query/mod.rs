@@ -9,6 +9,7 @@ pub mod triggers;
 pub(crate) mod walk;
 pub mod workflow_run;
 
+use crate::ir::build::SkippedWorkflow;
 use crate::ir::*;
 use crate::parser::annotations::line_starts_with_ravelact;
 use crate::query::workflow_run as wr;
@@ -60,7 +61,7 @@ impl Target {
 // lose exhaustiveness checking against future `UsesRef` variants. Same rationale
 // as `mermaid::render`.
 #[allow(clippy::collapsible_match)]
-pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
+pub fn wiring(ir: &Ir, skipped: &[SkippedWorkflow]) -> Vec<WiringFinding> {
     let mut findings: Vec<WiringFinding> = Vec::new();
 
     // Build O(1) lookups for local target existence checks.
@@ -68,6 +69,13 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
         ir.workflows.iter().map(|w| w.id.0.as_str()).collect();
     let act_ids: std::collections::HashSet<&str> =
         ir.actions.iter().map(|a| a.id.0.as_str()).collect();
+    let annotation_targets = AnnotationTargets {
+        present: &wf_ids,
+        skipped: skipped
+            .iter()
+            .map(|s| (s.id.0.as_str(), s.reason.as_str()))
+            .collect(),
+    };
 
     let wr_index = wr::build_index(ir);
     for (declaring_id, raw_name) in wr::dangling_workflow_run_names(ir, &wr_index) {
@@ -88,9 +96,14 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
     // Dangling annotations carried by composite action manifests / steps.
     for action in &ir.actions {
         let file = action.source.file.clone();
-        push_dangling(&file, &action.annotations, &wf_ids, &mut findings);
+        push_dangling(
+            &file,
+            &action.annotations,
+            &annotation_targets,
+            &mut findings,
+        );
         for step in &action.steps {
-            push_dangling(&file, &step.annotations, &wf_ids, &mut findings);
+            push_dangling(&file, &step.annotations, &annotation_targets, &mut findings);
         }
     }
 
@@ -98,9 +111,9 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
         let file = wf.source.file.clone();
 
         // Dangling annotation findings — workflow / job / step tier.
-        push_dangling(&file, &wf.annotations, &wf_ids, &mut findings);
+        push_dangling(&file, &wf.annotations, &annotation_targets, &mut findings);
         for job in &wf.jobs {
-            push_dangling(&file, &job.annotations, &wf_ids, &mut findings);
+            push_dangling(&file, &job.annotations, &annotation_targets, &mut findings);
 
             // Job-level `uses: ./<workflow>.yml` (reusable workflow call).
             if let Some(call) = &job.calls_workflow {
@@ -119,7 +132,7 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
             }
 
             for step in &job.steps {
-                push_dangling(&file, &step.annotations, &wf_ids, &mut findings);
+                push_dangling(&file, &step.annotations, &annotation_targets, &mut findings);
 
                 // Step-level `uses: ./<path>` (local action or local workflow).
                 match step.uses.as_ref() {
@@ -219,13 +232,34 @@ pub fn wiring(ir: &Ir) -> Vec<WiringFinding> {
     findings
 }
 
+/// The workflow files an annotation target can name: those in the IR, and
+/// those that exist but were skipped, with the reason.
+struct AnnotationTargets<'a> {
+    present: &'a std::collections::HashSet<&'a str>,
+    skipped: std::collections::HashMap<&'a str, &'a str>,
+}
+
+impl AnnotationTargets<'_> {
+    /// Why `target` cannot be linked, or `None` when it is in the IR.
+    fn missing_reason(&self, target: &WorkflowId) -> Option<String> {
+        let id = target.0.as_str();
+        if self.present.contains(id) {
+            return None;
+        }
+        Some(match self.skipped.get(id) {
+            Some(reason) => format!("target workflow was skipped: {reason}"),
+            None => "target workflow does not exist".to_string(),
+        })
+    }
+}
+
 /// Report annotations whose target is malformed (resolved as `Dangling` by the
 /// parser) or names a workflow file that is not in the IR. The parser resolves
 /// from the path text alone, so the existence check has to happen here.
 fn push_dangling(
     file: &std::path::Path,
     anns: &[Annotation],
-    wf_ids: &std::collections::HashSet<&str>,
+    targets: &AnnotationTargets<'_>,
     out: &mut Vec<WiringFinding>,
 ) {
     for a in anns {
@@ -233,11 +267,10 @@ fn push_dangling(
             AnnotationResolution::Dangling { raw_target, reason } => {
                 (raw_target.clone(), reason.clone())
             }
-            AnnotationResolution::Resolved { target } if !wf_ids.contains(target.0.as_str()) => (
-                target.0.clone(),
-                "target workflow does not exist".to_string(),
-            ),
-            AnnotationResolution::Resolved { .. } => continue,
+            AnnotationResolution::Resolved { target } => match targets.missing_reason(target) {
+                Some(reason) => (target.0.clone(), reason),
+                None => continue,
+            },
         };
         out.push(WiringFinding {
             file: file.to_path_buf(),
@@ -478,7 +511,7 @@ mod wiring_tests {
             source_line: 6,
         }];
         let ir = make_ir_with_step(Some("gh workflow run does-not-exist.yaml"), anns);
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert_eq!(
             dangling_annotations(&findings),
             vec![(
@@ -488,6 +521,31 @@ mod wiring_tests {
             )],
         );
         assert_eq!(findings.len(), 1, "annotation still pairs the dispatch");
+    }
+
+    #[test]
+    fn wiring_says_an_annotation_target_was_skipped_when_the_file_exists() {
+        let anns = vec![Annotation {
+            verb: AnnotationVerb::Dispatches,
+            resolution: AnnotationResolution::Resolved {
+                target: WorkflowId(".github/workflows/empty.yaml".into()),
+            },
+            source_line: 6,
+        }];
+        let ir = make_ir_with_step(Some("gh workflow run empty.yaml"), anns);
+        let skipped = [SkippedWorkflow {
+            id: WorkflowId(".github/workflows/empty.yaml".into()),
+            reason: "empty YAML document".into(),
+        }];
+        let findings = wiring(&ir, &skipped);
+        assert_eq!(
+            dangling_annotations(&findings),
+            vec![(
+                6,
+                ".github/workflows/empty.yaml",
+                "target workflow was skipped: empty YAML document"
+            )],
+        );
     }
 
     #[test]
@@ -502,7 +560,7 @@ mod wiring_tests {
         let mut ir = make_ir_with_step(None, vec![ann(6)]);
         ir.workflows[0].annotations.push(ann(1));
         ir.workflows[0].jobs[0].annotations.push(ann(3));
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         let lines: Vec<usize> = dangling_annotations(&findings)
             .iter()
             .map(|(l, _, _)| *l)
@@ -514,7 +572,7 @@ mod wiring_tests {
     fn wiring_reports_dispatch_on_its_run_body_line() {
         let mut ir = make_ir_with_step(Some("echo one\ngh workflow run a.yaml"), Vec::new());
         ir.workflows[0].jobs[0].steps[0].run_line = Some(10);
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 11);
     }
@@ -569,7 +627,7 @@ mod wiring_tests {
     #[test]
     fn wiring_detects_unannotated_dispatch() {
         let ir = make_ir_with_step(Some("gh workflow run target.yml"), Vec::new());
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert_eq!(findings.len(), 1);
         match &findings[0].kind {
             WiringKind::UnannotatedDispatch { raw_target } => {
@@ -590,7 +648,7 @@ mod wiring_tests {
         }];
         let mut ir = make_ir_with_step(Some("gh workflow run target.yml"), anns);
         add_workflow(&mut ir, ".github/workflows/target.yml");
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert!(
             findings.is_empty(),
             "annotation should suppress finding: {findings:?}"
@@ -601,7 +659,7 @@ mod wiring_tests {
     fn wiring_skips_commented_out_invocations() {
         let body = "# gh workflow run target.yml\necho hi";
         let ir = make_ir_with_step(Some(body), Vec::new());
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert!(
             findings.is_empty(),
             "commented-out gh should not be a finding: {findings:?}"
@@ -619,7 +677,7 @@ mod wiring_tests {
             source_line: 4,
         }];
         let ir = make_ir_with_step(None, anns);
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert_eq!(findings.len(), 1);
         match &findings[0].kind {
             WiringKind::DanglingAnnotation { raw_target, reason } => {
@@ -688,7 +746,7 @@ mod wiring_tests {
             }],
             external_actions: vec![],
         };
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         let dangling: Vec<&WiringFinding> = findings
             .iter()
             .filter(|f| matches!(f.kind, WiringKind::DanglingAnnotation { .. }))
@@ -752,7 +810,7 @@ mod wiring_tests {
             actions: vec![],
             external_actions: vec![],
         };
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert_eq!(
             findings.len(),
             1,
@@ -823,7 +881,7 @@ mod wiring_tests {
             actions: vec![],
             external_actions: vec![],
         };
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         let dangling_wr: Vec<_> = findings
             .iter()
             .filter(|f| matches!(f.kind, WiringKind::DanglingWorkflowRun { .. }))
@@ -892,7 +950,7 @@ mod wiring_tests {
             actions: vec![],
             external_actions: vec![],
         };
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         let dangling_wr: Vec<_> = findings
             .iter()
             .filter(|f| matches!(f.kind, WiringKind::DanglingWorkflowRun { .. }))
@@ -996,7 +1054,7 @@ mod wiring_tests {
             actions: vec![],
             external_actions: vec![],
         };
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert!(findings.iter().any(|f| matches!(
             &f.kind,
             WiringKind::DanglingLocalUses {
@@ -1022,7 +1080,7 @@ mod wiring_tests {
             actions: vec![],
             external_actions: vec![],
         };
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert!(findings.iter().any(|f| matches!(
             &f.kind,
             WiringKind::DanglingLocalUses {
@@ -1062,7 +1120,7 @@ mod wiring_tests {
             }],
             external_actions: vec![],
         };
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         // Expect both an Action-kind and a Workflow-kind DanglingLocalUses.
         let action_finding = findings.iter().any(|f| {
             matches!(
@@ -1102,7 +1160,7 @@ mod wiring_tests {
         }];
         let mut ir = make_ir_with_step(Some(body), anns);
         add_workflow(&mut ir, ".github/workflows/foo.yml");
-        let findings = wiring(&ir);
+        let findings = wiring(&ir, &[]);
         assert!(
             findings.is_empty(),
             "ravelact-marker line must be skipped; got {findings:?}",

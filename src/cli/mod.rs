@@ -1425,8 +1425,8 @@ fn cmd_wiring(
     format: &ReportFormat,
     ui: &Ui,
 ) -> Result<i32> {
-    let ir = build_or_load(root, cache_mode, excludes)?;
-    let findings = query::wiring(&ir);
+    let outcome = load_outcome_with_diagnostics(root, cache_mode, excludes)?;
+    let findings = query::wiring(&outcome.ir, &outcome.skipped_workflows);
     match format {
         ReportFormat::Json => {
             println!("{}", serde_json::to_string_pretty(&findings)?);

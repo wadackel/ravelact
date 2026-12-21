@@ -1,6 +1,6 @@
 use crate::ir::*;
 use crate::parser::action::parse_action;
-use crate::parser::workflow::{parse_workflow, EmptyDocument};
+use crate::parser::workflow::{parse_workflow, rel_id, EmptyDocument};
 use anyhow::{Context, Result};
 use globset::GlobSet;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +29,17 @@ pub struct RebuildStats {
     pub reparsed_workflows: usize,
     pub reused_actions: usize,
     pub reparsed_actions: usize,
+}
+
+/// A workflow file that exists but was left out of the IR because it could
+/// not be loaded (an empty or comment-only document). Skipped files never
+/// enter the cache, so every run rediscovers them and the list is not part of
+/// the cached document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedWorkflow {
+    pub id: WorkflowId,
+    /// Why the file was skipped, as the parser reports it (`empty YAML document`).
+    pub reason: String,
 }
 
 /// Parse diagnostics of the sources in an IR, keyed by source path. Only a
@@ -65,6 +76,9 @@ pub struct RebuildResult {
     /// The diagnostics of the sources in `ir`, for the cache to store so a
     /// later run that reuses a source reports them again.
     pub source_diagnostics: SourceDiagnostics,
+    /// Workflow files found in the inventory but absent from `ir`, for
+    /// queries that must tell a skipped file from a missing one.
+    pub skipped_workflows: Vec<SkippedWorkflow>,
 }
 
 pub fn current_schema_version() -> u32 {
@@ -126,6 +140,7 @@ pub fn rebuild_ir_from_inventory(
             .unwrap_or_default()
     };
     let mut log = DiagnosticLog::default();
+    let mut skipped_workflows = Vec::new();
     let mut workflows = Vec::new();
     for path in &inventory.workflow_files {
         if !stale_sources.contains(path) {
@@ -145,6 +160,10 @@ pub fn rebuild_ir_from_inventory(
             }
             Err(err) if err.is::<EmptyDocument>() => {
                 log.skipped(skipped_file_diagnostic(path, "workflow", &err));
+                skipped_workflows.push(SkippedWorkflow {
+                    id: WorkflowId(rel_id(path, &inventory.root)?),
+                    reason: format!("{err:#}"),
+                });
             }
             Err(err) => {
                 return Err(err.context(format!("parse workflow {}", path.display())));
@@ -188,6 +207,7 @@ pub fn rebuild_ir_from_inventory(
         stats,
         diagnostics: log.all,
         source_diagnostics: log.by_source,
+        skipped_workflows,
     })
 }
 
@@ -479,6 +499,14 @@ mod tests {
                 && diags[0].2.contains("while parsing a flow sequence"),
             "the YAML cause is kept: {}",
             diags[0].2
+        );
+        assert_eq!(
+            result.skipped_workflows,
+            vec![SkippedWorkflow {
+                id: WorkflowId(".github/workflows/disabled.yml".into()),
+                reason: "empty YAML document".into(),
+            }],
+            "only the skipped workflow is carried; the broken action is not a workflow"
         );
         assert_eq!(
             (diags[1].0.as_str(), diags[1].1, diags[1].2.as_str()),
