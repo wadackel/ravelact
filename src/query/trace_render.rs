@@ -1470,6 +1470,31 @@ mod tests {
     }
 
     #[test]
+    fn render_table_guarded_action_keeps_kind_before_if() {
+        let guarded = |kind: Option<ActionKind>| TraceNode::Guarded {
+            if_expr: "x\n".into(),
+            inner: Box::new(TraceNode::Action {
+                id: ActionId("a".into()),
+                kind,
+                children: vec![],
+            }),
+        };
+        let tree = vec![TraceNode::Workflow {
+            id: WorkflowId(".github/workflows/ci.yml".into()),
+            children: vec![
+                guarded(Some(ActionKind::JavaScript {
+                    node_version: "24".into(),
+                })),
+                guarded(None),
+            ],
+        }];
+        let out = render_table(&entries_from(tree), true);
+        let notes: Vec<&str> = out.lines().skip(2).collect();
+        assert!(notes[0].ends_with("javascript, if: x"), "{out}");
+        assert!(notes[1].ends_with("missing, if: x"), "{out}");
+    }
+
+    #[test]
     fn render_table_docker_leaf_kind_lowercase() {
         let tree = vec![TraceNode::Workflow {
             id: WorkflowId(".github/workflows/ci.yml".into()),
