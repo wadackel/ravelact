@@ -545,7 +545,9 @@ pub trait BrowseService: Send + Sync + 'static {
     > + Send;
     /// GitHub provenance of the local repository (host/owner/repo/ref). Returns
     /// NotFound when the browse root is not a git repository, lacks an `origin`
-    /// remote, or has neither a branch nor a HEAD SHA.
+    /// remote, its `origin` uses an unsupported scheme (e.g. `git://`,
+    /// `file://`), or it has neither a branch nor a HEAD SHA. The host is not
+    /// checked.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
     fn get_repo<'a>(
