@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix-devshell
@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix-devshell
@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix-devshell
@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix-devshell
@@ -89,7 +89,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix-devshell
@@ -116,7 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-nix-devshell
@@ -154,7 +154,7 @@ jobs:
       RAVELACT_SETUP_ACTION_SMOKE_VERSION: v0.0.0-smoke
       RAVELACT_RELEASE_FIXTURE_PORT: 8765
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
       - name: Install Rust toolchain
@@ -241,7 +241,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           persist-credentials: false
       # Parity between subcommands and `ravelact skill` topics is a unit test
@@ -277,7 +277,7 @@ jobs:
       actions: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -290,7 +290,7 @@ jobs:
         run: nix develop --command just frontend
       - name: Run coverage
         run: nix develop --command just coverage
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: lcov
           path: lcov.info
@@ -447,7 +447,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v6.0.3
+      - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -478,7 +478,7 @@ jobs:
         run: nix develop --command jq -e 'length == 0' ravelact-report/dedup.json
       - name: Export push graph
         run: nix develop --command ./target/debug/ravelact --root . --exclude 'tests/**' graph --event push > ravelact-push.mmd
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ravelact-push-graph
           path: ravelact-push.mmd
